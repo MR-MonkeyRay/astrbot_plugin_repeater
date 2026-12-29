@@ -7,6 +7,7 @@ import json
 import logging
 import os
 from collections.abc import Iterator
+from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -283,17 +284,18 @@ class IntelligentHistoryStore:
         return S_ISREG(info.st_mode) and info.st_nlink == 1
 
     def _history_paths(self) -> Iterator[tuple[Path, date]]:
-        for path in self.data_dir.iterdir():
-            if not path.match(f"{self._FILE_PREFIX}????-??-??{self._FILE_SUFFIX}"):
-                continue
-            try:
-                day = date.fromisoformat(path.stem.removeprefix(self._FILE_PREFIX))
-            except ValueError:
-                continue
-            if path.name != f"{self._FILE_PREFIX}{day}{self._FILE_SUFFIX}":
-                continue
-            if self._is_history_file(path):
-                yield path, day
+        with suppress(FileNotFoundError):
+            for path in self.data_dir.iterdir():
+                if not path.match(f"{self._FILE_PREFIX}????-??-??{self._FILE_SUFFIX}"):
+                    continue
+                try:
+                    day = date.fromisoformat(path.stem.removeprefix(self._FILE_PREFIX))
+                except ValueError:
+                    continue
+                if path.name != f"{self._FILE_PREFIX}{day}{self._FILE_SUFFIX}":
+                    continue
+                if self._is_history_file(path):
+                    yield path, day
 
     def _paths_for_range(self, start_at_ms: int, end_at_ms: int) -> list[Path]:
         day = self._local_datetime(start_at_ms).date()
@@ -502,7 +504,8 @@ class IntelligentHistoryStore:
             temporary_path.replace(path)
         except OSError as exc:
             if temporary_path is not None:
-                temporary_path.unlink(missing_ok=True)
+                with suppress(OSError):
+                    temporary_path.unlink()
             raise HistoryStorageError(f"unable to rewrite {path.name}") from exc
 
     @staticmethod

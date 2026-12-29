@@ -4827,6 +4827,46 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
             finally:
                 await plugin.terminate()
 
+    async def test_cleanup_after_history_directory_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "history"
+            store = IntelligentHistoryStore(root)
+            await store.initialize()
+            root.rmdir()
+            self.assertEqual(await store.purge_expired(), 0)
+            self.assertEqual(await store.clear(), 0)
+            root.mkdir()
+            with patch.object(Path, "iterdir", side_effect=PermissionError):
+                with self.assertRaises(PermissionError):
+                    await store.clear()
+
+    async def test_history_rewrite_reports_original_failure(self) -> None:
+        now = datetime(2026, 8, 1, 12, tzinfo=timezone.utc)
+        cutoff = int(now.timestamp() * 1000) - RETENTION_MS
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = IntelligentHistoryStore(
+                root, clock=lambda: now, local_timezone=timezone.utc
+            )
+            await store.initialize()
+            for ms in (cutoff - 1, cutoff):
+                await store.append(
+                    IntelligentActionRecord(
+                        ms, "mute", "runtime", "success", None, "model", "group", 10, 1
+                    )
+                )
+            daily = root / "intelligent_history-2026-07-25.jsonl"
+            before = daily.read_bytes()
+            failure = OSError("replace failed")
+            with (
+                patch.object(Path, "replace", side_effect=failure),
+                patch.object(Path, "unlink", side_effect=PermissionError),
+                self.assertRaises(HistoryStorageError) as caught,
+            ):
+                await store.purge_expired()
+            self.assertIs(caught.exception.__cause__, failure)
+            self.assertEqual(daily.read_bytes(), before)
+
     async def test_history_clear_retries_storage_after_io_failure(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             plugin = MemoryRepeater({})
