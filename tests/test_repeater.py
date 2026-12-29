@@ -1462,6 +1462,39 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
             await reloaded.on_group_message(event)
         self.assertEqual([event.sent for event in after_cooldown], [[], [], ["内容 A"]])
 
+    async def test_only_new_participants_can_retry_a_missed_roll(self) -> None:
+        plugin = MemoryRepeater(
+            {},
+            {
+                "repeat": {"probability": 0.3},
+                "interrupt": {"default_enabled": True, "probability": 0.1},
+            },
+        )
+        await plugin.initialize()
+        events = [
+            FakeEvent("roll", sender, "接梗", str(i))
+            for i, sender in enumerate("ABCACD")
+        ]
+        with patch("repeater_service.random.random", side_effect=[0.9, 0.9, 0.0]):
+            for event in events:
+                await plugin.on_group_message(event)
+        self.assertEqual([e.sent for e in events], [[], [], [], [], [], ["打断！"]])
+
+    async def test_cooldown_participant_does_not_count_after_expiry(self) -> None:
+        plugin = MemoryRepeater({}, {"repeat": {"cooldown_seconds": 60}})
+        now = 1000
+        plugin.state_service.clock = lambda: now
+        await plugin.initialize()
+        for sender in "ABC":
+            await plugin.on_group_message(FakeEvent("cool", sender, "旧梗", sender))
+        await plugin.on_group_message(FakeEvent("cool", "D", "插话", "4"))
+        await plugin.on_group_message(FakeEvent("cool", "E", "旧梗", "5"))
+        now += 60
+        events = [FakeEvent("cool", s, "旧梗", s) for s in "FGH"]
+        for event in events:
+            await plugin.on_group_message(event)
+        self.assertEqual([e.sent for e in events], [[], [], ["旧梗"]])
+
     async def test_same_image_or_face_repeats_original_chain(self) -> None:
         image_plugin = MemoryRepeater(
             {},

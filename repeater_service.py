@@ -508,19 +508,20 @@ class RepeaterStateService:
             fingerprint = message.fingerprint
             if fingerprint != state.last_fingerprint:
                 state.last_fingerprint = fingerprint
-                state.repeated_users = {sender_id}
+                state.repeated_users.clear()
+
+            if sender_id in state.repeated_users or self._is_suppressed(
+                state, fingerprint, self.clock()
+            ):
                 return None
 
-            if self._is_suppressed(state, fingerprint, self.clock()):
-                return None
-
-            sender_was_counted, interrupted = self._evaluate_continuation(
-                state,
-                sender_id,
-                repeat_enabled,
-                interrupt_enabled,
+            # 只给新参与者一次机会。命中时由 pending 抑制续发，失败时本人仍可重试。
+            user_count = len(state.repeated_users) + 1
+            interrupted = self._evaluate_continuation(
+                user_count, repeat_enabled, interrupt_enabled
             )
             if interrupted is None:
+                state.repeated_users.add(sender_id)
                 return None
 
             attempt = self._make_attempt(
@@ -530,7 +531,7 @@ class RepeaterStateService:
                 sender_id,
                 message,
                 interrupted,
-                repeat_user_count=len(state.repeated_users),
+                repeat_user_count=user_count,
             )
             try:
                 async with self.save_lock:
@@ -538,13 +539,8 @@ class RepeaterStateService:
                     state.pending_fingerprints.add(fingerprint)
                     await self._save_locked()
             except (asyncio.CancelledError, Exception):
-                self._restore_continuation(
-                    state,
-                    fingerprint,
-                    sender_id,
-                    sender_was_counted,
-                    previous_message_id,
-                )
+                state.pending_fingerprints.discard(fingerprint)
+                state.last_message_id = previous_message_id
                 raise
             return attempt
 
@@ -747,40 +743,24 @@ class RepeaterStateService:
 
     def _evaluate_continuation(
         self,
-        state: GroupRepeaterState,
-        sender_id: str,
+        user_count: int,
         repeat_enabled: bool,
         interrupt_enabled: bool,
-    ) -> tuple[bool, bool | None]:
-        """记录发送者并在保持随机调用顺序下决定是否触发尝试。
-
-        返回发送者此前是否已计数，以及 None（未触发）、False（普通复读）
-        或 True（打断复读）。
-        """
-        sender_was_counted = sender_id in state.repeated_users
-        state.repeated_users.add(sender_id)
-        repeat_threshold_reached = (
-            len(state.repeated_users) >= self.settings.repeat_threshold
-        )
-        interrupt_threshold_reached = (
-            len(state.repeated_users) >= self.settings.interrupt_threshold
-        )
-        interrupted = (
-            interrupt_threshold_reached
-            and interrupt_enabled
+    ) -> bool | None:
+        """新成员加入时先判定打断，再判定复读；均未命中返回 None。"""
+        if (
+            interrupt_enabled
+            and user_count >= self.settings.interrupt_threshold
             and random.random() < self.settings.interrupt_probability
-        )
-        should_repeat = (
-            repeat_threshold_reached
-            and not interrupted
-            and repeat_enabled
+        ):
+            return True
+        if (
+            repeat_enabled
+            and user_count >= self.settings.repeat_threshold
             and random.random() < self.settings.repeat_probability
-        )
-        if interrupted:
-            return sender_was_counted, True
-        if should_repeat:
-            return sender_was_counted, False
-        return sender_was_counted, None
+        ):
+            return False
+        return None
 
     def _make_attempt(
         self,
@@ -807,20 +787,6 @@ class RepeaterStateService:
             response_chain=() if interrupted else message.chain,
             interrupted=interrupted,
         )
-
-    @staticmethod
-    def _restore_continuation(
-        state: GroupRepeaterState,
-        fingerprint: str,
-        sender_id: str,
-        sender_was_counted: bool,
-        previous_message_id: str,
-    ) -> None:
-        """恢复连续消息序列保存失败前的可变字段。"""
-        state.pending_fingerprints.discard(fingerprint)
-        if not sender_was_counted:
-            state.repeated_users.discard(sender_id)
-        state.last_message_id = previous_message_id
 
     async def _save_locked(self) -> None:
         """持久化当前群状态快照。
