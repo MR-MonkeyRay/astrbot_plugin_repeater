@@ -2768,6 +2768,42 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
             context.release_generation.set()
             await plugin.terminate()
 
+    async def test_provider_timeout_keeps_resolved_id_and_static_fallback(self) -> None:
+        context = FakeContext(provider_id="session-provider", llm_error=TimeoutError())
+        plugin = MemoryRepeater(
+            {},
+            {
+                "interrupt": {"default_enabled": True, "probability": 1.0},
+                "intelligent_interrupt": {"enabled": True},
+            },
+            context=context,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            plugin.history_store = IntelligentHistoryStore(directory)
+            await plugin.initialize()
+            try:
+                for group in ("request", "resolution"):
+                    if group == "resolution":
+                        context.provider_error = TimeoutError()
+                    for sender in "ABC":
+                        event = FakeEvent(group, sender, "接梗", sender)
+                        await plugin.on_group_message(event)
+                    self.assertEqual(event.sent, [DEFAULT_INTERRUPT_TEXT])
+                await plugin._drain_history_write_tasks()
+                history = await plugin.history_store.query(window="24h")
+                self.assertEqual(
+                    {
+                        r.group_id: (r.provider_id, r.failure_code)
+                        for r in history.records
+                    },
+                    {
+                        "request": ("session-provider", "timeout"),
+                        "resolution": (None, "timeout"),
+                    },
+                )
+            finally:
+                await plugin.terminate()
+
     async def test_intelligent_interrupt_fences_input_and_clips_output(self) -> None:
         long_reply = "长" * 500
         context = FakeContext(
@@ -5424,6 +5460,19 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(success.result_code, "success")
             self.assertEqual(success.completion, "manual completion")
             self.assertTrue(FakeAsyncOpenAI.instances[-1].closed)
+
+            from httpx import Request
+            from openai import APITimeoutError
+
+            for error in (
+                TimeoutError(),
+                APITimeoutError(Request("POST", "https://example.org")),
+            ):
+                configure_client(request_error=error)
+                timed_out = await run_generation()
+                self.assertEqual(timed_out.result_code, "timeout")
+                self.assertIsNone(timed_out.completion)
+                self.assertTrue(FakeAsyncOpenAI.instances[-1].closed)
 
             configure_client(request_error=RuntimeError("transport failed"))
             request_failure = await run_generation()

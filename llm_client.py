@@ -94,6 +94,16 @@ def build_proxy_mute_prompt(
     )
 
 
+def _is_timeout(error: Exception) -> bool:
+    if isinstance(error, TimeoutError):
+        return True
+    try:
+        from openai import APITimeoutError
+    except ImportError:
+        return False
+    return isinstance(error, APITimeoutError)
+
+
 class IntelligentTextClient:
     """Generate one short group-chat text through the configured LLM provider."""
 
@@ -179,9 +189,9 @@ class IntelligentTextClient:
                 prompt=prompt,
                 timeout=settings.intelligent_timeout_seconds,
             )
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:
+            if _is_timeout(exc):
+                return provider_id, "timeout", None
             logger.warning(
                 f"[repeater] {feature_name} manual OpenAI-compatible "
                 f"request failed ({type(exc).__name__})",
@@ -220,9 +230,9 @@ class IntelligentTextClient:
                 chat_provider_id = current_provider_id.strip()
                 if not chat_provider_id:
                     raise ValueError("current provider ID is empty")
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
+                if _is_timeout(exc):
+                    return None, "timeout", None
                 logger.warning(
                     f"[repeater] {feature_name} provider resolution failed "
                     f"({type(exc).__name__})",
@@ -236,9 +246,9 @@ class IntelligentTextClient:
                 system_prompt=system_prompt,
                 **model_kwargs,
             )
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:
+            if _is_timeout(exc):
+                return chat_provider_id, "timeout", None
             logger.warning(
                 f"[repeater] {feature_name} generation request failed "
                 f"({type(exc).__name__})",
