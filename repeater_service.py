@@ -447,12 +447,14 @@ class RepeaterStateService:
                 previously_enabled = self.is_interrupt_enabled(group_key, state)
                 was_disabled = group_key in self.settings.interrupt_disabled_group_ids
                 previous_override = state.interrupt_enabled_override
+                previous_proxy = state.proxy_mute_source
                 if enabled:
                     self.settings.interrupt_disabled_group_ids.discard(group_key)
                     state.interrupt_enabled_override = True
                 else:
                     self.settings.interrupt_disabled_group_ids.add(group_key)
                     state.interrupt_enabled_override = None
+                    state.proxy_mute_source = None
                 try:
                     await self._save_group_settings_locked()
                 except (asyncio.CancelledError, Exception):
@@ -461,6 +463,7 @@ class RepeaterStateService:
                     else:
                         self.settings.interrupt_disabled_group_ids.discard(group_key)
                     state.interrupt_enabled_override = previous_override
+                    state.proxy_mute_source = previous_proxy
                     await self._restore_config_after_failure()
                     raise
                 return previously_enabled == enabled
@@ -638,7 +641,7 @@ class RepeaterStateService:
             source_name: 免于禁言的群管名称，用于提示文案。
 
         Returns:
-            本次是否新登记；已有待兑现顶替禁言时为 False。
+            本次是否新登记；已有登记或打断已关闭时为 False。
 
         Raises:
             asyncio.CancelledError: 状态保存过程中协程被取消。
@@ -647,7 +650,9 @@ class RepeaterStateService:
         async with self.lock_for(group_key):
             async with self.save_lock:
                 state = self.state_for(group_key)
-                if state.proxy_mute_source is not None:
+                if state.proxy_mute_source is not None or not self.is_interrupt_enabled(
+                    group_key, state
+                ):
                     return False
                 state.proxy_mute_source = source_name
                 try:

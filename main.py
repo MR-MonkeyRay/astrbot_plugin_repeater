@@ -8,7 +8,9 @@ import asyncio
 import random
 import re
 import time
+from contextlib import nullcontext
 from typing import Literal
+from weakref import WeakValueDictionary
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
@@ -102,6 +104,7 @@ class RepeaterPlugin(Star):
         )
         self.shutting_down = False
         self.active_handler_tasks: set[asyncio.Task] = set()
+        self._proxy_locks = WeakValueDictionary[str, asyncio.Lock]()
         self.history_store: IntelligentHistoryStore | None = None
         self._history_storage_error: str | None = None
         self._history_cleanup_task: asyncio.Task[None] | None = None
@@ -422,29 +425,43 @@ class RepeaterPlugin(Star):
             return
 
         group_key = self._group_key(event)
-        await self._redeem_proxy_mute(event, group_key)
-        if event.is_at_or_wake_command:
-            return
-        if not await self.state_service.is_any_repeat_mode_enabled(group_key):
-            return
-
-        message = repeatable_message(event)
-        if message is None:
-            return
-        message_id = str(getattr(event.message_obj, "message_id", "") or "")
-        attempt = await self.state_service.process_message(
-            group_key,
-            event.get_sender_id(),
-            message_id,
-            message,
-        )
-        if attempt is None:
-            return
-
-        response_text = attempt.response_text
-        settings = self.state_service.settings
-        if attempt.interrupted and settings.intelligent_interrupt_enabled:
+        # 等待群开关提交或回滚，再决定是否需要串行查权限。
+        enabled = await self.state_service.is_any_repeat_mode_enabled(group_key)
+        gate = self._proxy_locks.get(group_key)
+        if (
+            gate is None
+            and self.state_service.proxy_mute_source_for(group_key) is not None
+        ):
+            gate = self._proxy_locks[group_key] = asyncio.Lock()
+        source_name = None
+        attempt = None
+        try:
             try:
+                async with gate or nullcontext():
+                    if gate is not None:
+                        source_name = await self._claim_proxy_for_sender(
+                            event, group_key
+                        )
+                    if event.is_at_or_wake_command or not enabled:
+                        return
+                    message = repeatable_message(event)
+                    if message is None:
+                        return
+                    attempt = await self.state_service.process_message(
+                        group_key,
+                        event.get_sender_id(),
+                        str(getattr(event.message_obj, "message_id", "") or ""),
+                        message,
+                    )
+            finally:
+                # 顶替独立于复读资格，且慢提示不能阻塞同群后续消息。
+                if source_name is not None:
+                    await self._redeem_proxy_mute(event, group_key, source_name)
+            if attempt is None:
+                return
+            response_text = attempt.response_text
+            settings = self.state_service.settings
+            if attempt.interrupted and settings.intelligent_interrupt_enabled:
                 response_text = await self._generate_intelligent_interrupt(
                     event,
                     message,
@@ -452,24 +469,18 @@ class RepeaterPlugin(Star):
                     settings=settings,
                     repeat_user_count=attempt.repeat_user_count,
                 )
-            except asyncio.CancelledError:
+        except (asyncio.CancelledError, Exception):
+            if attempt is not None:
                 try:
                     await self.state_service.rollback_attempt(group_key, attempt)
-                except asyncio.CancelledError:
+                except (asyncio.CancelledError, Exception):
                     logger.exception(
-                        f"[repeater] {group_key} 智能打断生成取消，回滚保存也被取消；"
-                        "已保留 pending 抑制",
-                    )
-                except Exception:
-                    logger.exception(
-                        f"[repeater] {group_key} 智能打断生成取消，回滚保存失败；"
+                        f"[repeater] {group_key} 发送前中止，回滚保存失败；"
                         "已保留 pending 抑制",
                     )
                 else:
-                    logger.info(
-                        f"[repeater] {group_key} 智能打断生成取消，状态已回滚",
-                    )
-                raise
+                    logger.info(f"[repeater] {group_key} 发送前中止，状态已回滚")
+            raise
 
         if attempt.interrupted:
             result = event.plain_result(response_text)
@@ -668,6 +679,8 @@ class RepeaterPlugin(Star):
             )
             return
 
+        if not await self.state_service.interrupt_enabled_for(group_key):
+            return
         sender_id = str(attempt.sender_id)
         sender_name = str(event.get_sender_name() or sender_id)
         if sender_id in privileged:
@@ -768,15 +781,15 @@ class RepeaterPlugin(Star):
         else:
             logger.info(
                 f"[repeater] {group_key} 打断复读禁言目标 {sender_id} 是群主或群管理员，"
-                "免于禁言；本群已有待兑现的顶替禁言，不再叠加",
+                "免于禁言；已有顶替禁言或打断已关闭，未登记新任务",
             )
 
-    async def _redeem_proxy_mute(
+    async def _claim_proxy_for_sender(
         self,
         event: AstrMessageEvent,
         group_key: str,
-    ) -> None:
-        """若本群有待兑现顶替禁言，则禁言这条消息的普通成员发送者。
+    ) -> str | None:
+        """若本群有待兑现顶替禁言，为下一位普通成员领取并返回来源群管名称。
 
         群主、群管理员发言不兑现。打断复读禁言已关闭、无法获取群信息、机器人
         无权限或禁言失败时只记录日志，并作废本次顶替禁言。
@@ -785,13 +798,17 @@ class RepeaterPlugin(Star):
             event: 本群的一条新消息事件。
             group_key: 群状态键。
         """
-        if self.state_service.proxy_mute_source_for(group_key) is None:
-            return
         if event.get_platform_name() != MUTE_SUPPORTED_PLATFORM:
+            return
+        # 队首查权期间可能有群开关事务，等它提交后才能读顶替登记。
+        interrupt_enabled_after_waiting = (
+            await self.state_service.interrupt_enabled_for(group_key)
+        )
+        if self.state_service.proxy_mute_source_for(group_key) is None:
             return
         if not (
             self.state_service.is_interrupt_mute_enabled(group_key)
-            and await self.state_service.interrupt_enabled_for(group_key)
+            and interrupt_enabled_after_waiting
         ):
             if await self._take_proxy_mute(group_key):
                 logger.info(
@@ -817,9 +834,16 @@ class RepeaterPlugin(Star):
         if sender_id in privileged:
             return
 
-        source_name = await self._take_proxy_mute(group_key)
-        if source_name is None:
-            return
+        return await self._take_proxy_mute(group_key)
+
+    async def _redeem_proxy_mute(
+        self,
+        event: AstrMessageEvent,
+        group_key: str,
+        source_name: str,
+    ) -> None:
+        """领取和复读计数完成后再禁言、生成并发送提示，不阻塞后续消息。"""
+        sender_id = str(event.get_sender_id())
         settings = self.state_service.settings
         duration = random.randint(
             settings.interrupt_mute_duration_min,

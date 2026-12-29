@@ -1894,6 +1894,158 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(bot.actions), 1)
         self.assertIsNone(plugin.state_service.proxy_mute_source_for("10012"))
 
+    async def test_proxy_mute_follows_arrival_not_permission_lookup_speed(self) -> None:
+        for first_id, target in (("67890", 67890), ("12345", 67891)):
+            with self.subTest(first=first_id):
+                bot = FakeBot()
+                plugin = MemoryRepeater({}, PROXY_MUTE_TEST_CONFIG)
+                await plugin.initialize()
+                await plugin.state_service.arm_proxy_mute("10012", "群管")
+                first = member_event("10012", first_id, "1", bot)
+                second = member_event("10012", "67891", "2", bot)
+                started = asyncio.Event()
+                release = asyncio.Event()
+                get_group = first.get_group
+
+                async def delayed_lookup():
+                    started.set()
+                    await release.wait()
+                    return await get_group()
+
+                first.get_group = delayed_lookup
+                first_task = asyncio.create_task(plugin.on_group_message(first))
+                await asyncio.wait_for(started.wait(), 1)
+                second_task = asyncio.create_task(plugin.on_group_message(second))
+                await asyncio.sleep(0)
+                release.set()
+                await asyncio.gather(first_task, second_task)
+                self.assertEqual([data["user_id"] for _, data in bot.actions], [target])
+
+    async def test_slow_proxy_notice_does_not_reorder_the_streak(self) -> None:
+        plugin = MemoryRepeater({}, PROXY_MUTE_TEST_CONFIG)
+        await plugin.initialize()
+        await plugin.on_group_message(FakeEvent("10012", "A", "接龙", "1"))
+        await plugin.state_service.arm_proxy_mute("10012", "群管")
+        member = DelayedEvent(
+            "10012", "67890", "插话", "2", bot=FakeBot(), group_admins=["bot"]
+        )
+        task = asyncio.create_task(plugin.on_group_message(member))
+        try:
+            await asyncio.wait_for(member.send_started.wait(), 1)
+            for sender in ("B", "C"):
+                event = FakeEvent("10012", sender, "接龙", sender)
+                await asyncio.wait_for(plugin.on_group_message(event), 1)
+                self.assertEqual(event.sent, [])
+        finally:
+            member.release_send.set()
+            await task
+        third = FakeEvent("10012", "D", "接龙", "3")
+        await plugin.on_group_message(third)
+        self.assertEqual(third.sent, ["打断！"])
+
+    async def test_disabling_interrupt_revokes_proxy_even_after_reenable(self) -> None:
+        bot = FakeBot()
+        plugin = MemoryRepeater({}, PROXY_MUTE_TEST_CONFIG)
+        await plugin.initialize()
+        await plugin.state_service.arm_proxy_mute("10012", "群管")
+        plugin.fail_next_put = True
+        with self.assertRaisesRegex(RuntimeError, "put failed"):
+            await plugin.state_service.set_interrupt_enabled("10012", False)
+        self.assertEqual(plugin.state_service.proxy_mute_source_for("10012"), "群管")
+        await plugin.state_service.set_interrupt_enabled("10012", False)
+        await plugin.state_service.set_interrupt_enabled("10012", True)
+        await plugin.on_group_message(member_event("10012", "67890", "1", bot))
+        self.assertEqual(bot.actions, [])
+
+    async def test_proxy_mute_waits_for_failed_disable_to_roll_back(self) -> None:
+        config = BlockingAsyncMemoryConfig(PROXY_MUTE_TEST_CONFIG.copy())
+        bot = FakeBot()
+        plugin = MemoryRepeater({}, config)
+        await plugin.initialize()
+        service = plugin.state_service
+        await service.arm_proxy_mute("10012", "群管")
+        plugin.fail_next_put = True
+        toggle = asyncio.create_task(service.set_interrupt_enabled("10012", False))
+        await asyncio.wait_for(config.save_started.wait(), 1)
+        member = member_event("10012", "67890", "1", bot)
+        first = asyncio.create_task(plugin.on_group_message(member))
+        await asyncio.sleep(0)
+        config.release_save.set()
+        with self.assertRaisesRegex(RuntimeError, "put failed"):
+            await toggle
+        await first
+        self.assertEqual([data["user_id"] for _, data in bot.actions], [67890])
+        await service.set_interrupt_enabled("10012", False)
+        self.assertFalse(await service.arm_proxy_mute("10012", "群管"))
+
+    async def test_queued_proxy_member_waits_for_disable_rollback(self) -> None:
+        config = BlockingAsyncMemoryConfig(PROXY_MUTE_TEST_CONFIG.copy())
+        bot = FakeBot()
+        plugin = MemoryRepeater({}, config)
+        await plugin.initialize()
+        service = plugin.state_service
+        await service.arm_proxy_mute("10012", "群管")
+        admin = member_event("10012", "12345", "1", bot)
+        admin.is_at_or_wake_command = True
+        started = asyncio.Event()
+        release = asyncio.Event()
+        get_group = admin.get_group
+
+        async def delayed_lookup():
+            started.set()
+            await release.wait()
+            return await get_group()
+
+        admin.get_group = delayed_lookup
+        first = asyncio.create_task(plugin.on_group_message(admin))
+        await asyncio.wait_for(started.wait(), 1)
+        member = member_event("10012", "67890", "2", bot)
+        second = asyncio.create_task(plugin.on_group_message(member))
+        await asyncio.sleep(0)
+        plugin.fail_next_put = True
+        toggle = asyncio.create_task(service.set_interrupt_enabled("10012", False))
+        await asyncio.wait_for(config.save_started.wait(), 1)
+        release.set()
+        await first
+        await asyncio.sleep(0)
+        config.release_save.set()
+        with self.assertRaisesRegex(RuntimeError, "put failed"):
+            await toggle
+        await second
+        self.assertEqual([data["user_id"] for _, data in bot.actions], [67890])
+
+    async def test_proxy_mute_is_independent_of_message_parsing(self) -> None:
+        bot = FakeBot()
+        plugin = MemoryRepeater({}, PROXY_MUTE_TEST_CONFIG)
+        await plugin.initialize()
+        await plugin.state_service.arm_proxy_mute("10012", "群管")
+        member = member_event("10012", "67890", "1", bot)
+        with patch("main.repeatable_message", side_effect=ValueError("bad chain")):
+            with self.assertRaisesRegex(ValueError, "bad chain"):
+                await plugin.on_group_message(member)
+        await plugin.on_group_message(member_event("10012", "67891", "2", bot))
+        self.assertEqual([data["user_id"] for _, data in bot.actions], [67890])
+
+    async def test_cancelled_proxy_notice_releases_unsent_interrupt(self) -> None:
+        plugin = MemoryRepeater({}, PROXY_MUTE_TEST_CONFIG)
+        await plugin.initialize()
+        for sender in "AB":
+            await plugin.on_group_message(FakeEvent("10012", sender, "接龙", sender))
+        await plugin.state_service.arm_proxy_mute("10012", "群管")
+        bot = FakeBot()
+        member = DelayedEvent(
+            "10012", "67890", "接龙", "3", bot=bot, group_admins=["bot"]
+        )
+        task = asyncio.create_task(plugin.on_group_message(member))
+        await asyncio.wait_for(member.send_started.wait(), 1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(len(bot.actions), 1)
+        retry = FakeEvent("10012", "67890", "接龙", "3")
+        await plugin.on_group_message(retry)
+        self.assertEqual(retry.sent, ["打断！"])
+
     async def test_failed_proxy_ban_only_warns_and_discards(self) -> None:
         plugin = MemoryRepeater({}, PROXY_MUTE_TEST_CONFIG)
         await plugin.initialize()
