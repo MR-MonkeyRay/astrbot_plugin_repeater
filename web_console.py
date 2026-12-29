@@ -588,6 +588,9 @@ class IntelligentConsoleApi:
         shutdown_response = self.shutdown_response()
         if shutdown_response is not None:
             return shutdown_response
+        await asyncio.shield(self._plugin._drain_history_write_tasks())
+        if not self._plugin._history_available:
+            await self._plugin._initialize_history_store()
         if not self._plugin._history_available:
             return error_response(
                 self._plugin._history_storage_error or "调用记录存储不可用。",

@@ -4727,6 +4727,157 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(cleanup_task)
             self.assertTrue(cleanup_task.cancelled())
 
+    async def test_history_recovers_from_truncated_lines_and_clears(self) -> None:
+        now = datetime(2026, 8, 1, 12, tzinfo=timezone.utc)
+        timestamp = int(now.timestamp() * 1000)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = IntelligentHistoryStore(
+                root, clock=lambda: now, local_timezone=timezone.utc
+            )
+            await store.initialize()
+            record = IntelligentActionRecord(
+                occurred_at_ms=timestamp,
+                kind="mute",
+                source="runtime",
+                outcome="success",
+                provider_id=None,
+                model="model",
+                group_id="group",
+                mute_duration_seconds=10,
+                latency_ms=7,
+            )
+            first = await store.append(record)
+            today = root / "intelligent_history-2026-08-01.jsonl"
+            with today.open("ab") as output:
+                output.write(b'{"message_text":"\xe4\xb8')
+            old = root / "intelligent_history-2026-07-23.jsonl"
+            old.write_bytes(b"{broken")
+            boundary = root / "intelligent_history-2026-07-25.jsonl"
+            cutoff = timestamp - RETENTION_MS
+            boundary.write_bytes(
+                b"{broken\n"
+                + b"".join(
+                    json.dumps({**record.to_dict(), "occurred_at_ms": ms}).encode()
+                    + b"\n"
+                    for ms in (cutoff - 1, cutoff)
+                )
+            )
+            unrelated = root / "intelligent_history-copy-xx-xx.jsonl"
+            unrelated.write_bytes(b"unrelated")
+            plugin = MemoryRepeater({})
+            plugin.history_store = store = IntelligentHistoryStore(
+                root, clock=lambda: now, local_timezone=timezone.utc
+            )
+            await plugin.initialize()
+            try:
+                self.assertFalse(old.exists())
+                self.assertTrue(boundary.read_bytes().startswith(b"{broken\n"))
+                self.assertNotIn(str(cutoff - 1), boundary.read_text())
+                second = await store.append(record)
+                page = await store.query(window="7d")
+                self.assertEqual(
+                    [r.id for r in page.records], [second.id, first.id, None]
+                )
+                self.assertEqual(page.records[-1].occurred_at_ms, cutoff)
+                plugin._schedule_history_record(record)
+                response = await plugin.console.clear_history()
+                self.assertEqual(response_payload(response)["data"], {"deleted": 4})
+                self.assertFalse(today.exists())
+                self.assertFalse(boundary.exists())
+                self.assertEqual(unrelated.read_bytes(), b"unrelated")
+                fresh = await store.append(record)
+                self.assertEqual((await store.query(window="7d")).records, (fresh,))
+            finally:
+                await plugin.terminate()
+
+    async def test_history_clear_retries_storage_after_io_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            plugin = MemoryRepeater({})
+            plugin.history_store = IntelligentHistoryStore(directory)
+            with patch.object(Path, "iterdir", side_effect=PermissionError):
+                await plugin.initialize()
+                failed = await plugin.console.clear_history()
+            self.assertEqual(failed.status_code, 503)
+            try:
+                recovered = await plugin.console.clear_history()
+                self.assertEqual(recovered.status_code, 200)
+                self.assertEqual(
+                    (await plugin.history_store.query(window="24h")).records, ()
+                )
+            finally:
+                await plugin.terminate()
+
+    async def test_history_refuses_append_through_links(self) -> None:
+        now = datetime(2026, 8, 1, 12, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = IntelligentHistoryStore(
+                root, clock=lambda: now, local_timezone=timezone.utc
+            )
+            await store.initialize()
+            other = root / "other.txt"
+            other.write_bytes(b"unrelated")
+            daily = root / "intelligent_history-2026-08-01.jsonl"
+            record = IntelligentActionRecord(
+                int(now.timestamp() * 1000),
+                "mute",
+                "runtime",
+                "success",
+                None,
+                "model",
+                "group",
+                10,
+                1,
+            )
+            for link in (daily.symlink_to, daily.hardlink_to):
+                with self.subTest(link=link.__name__):
+                    link(other)
+                    with self.assertRaises(HistoryStorageError):
+                        await store.append(record)
+                    yesterday = root / "intelligent_history-2026-07-31.jsonl"
+                    row = record.to_dict()
+                    row["occurred_at_ms"] = record.occurred_at_ms - 86_400_000
+                    yesterday.write_text(json.dumps(row), encoding="utf-8")
+                    await store.initialize()
+                    page = await store.query(window="24h")
+                    self.assertEqual([r.kind for r in page.records], ["mute"])
+                    self.assertEqual(await store.clear(), 1)
+                    self.assertFalse(yesterday.exists())
+                    self.assertEqual(other.read_bytes(), b"unrelated")
+                    daily.unlink()
+
+    async def test_cancelled_clear_does_not_cancel_queued_history(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            plugin = MemoryRepeater({})
+            plugin.history_store = store = IntelligentHistoryStore(directory)
+            await plugin.initialize()
+            try:
+                async with store._lock:
+                    plugin._schedule_history_record(
+                        IntelligentActionRecord(
+                            int(datetime.now(timezone.utc).timestamp() * 1000),
+                            "mute",
+                            "runtime",
+                            "success",
+                            None,
+                            "model",
+                            "group",
+                            10,
+                            1,
+                        )
+                    )
+                    clearing = asyncio.create_task(plugin.console.clear_history())
+                    await asyncio.sleep(0)
+                    await asyncio.sleep(0)
+                    clearing.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await clearing
+                await plugin._drain_history_write_tasks()
+                self.assertEqual((await store.query(window="24h")).summary["total"], 1)
+            finally:
+                await plugin.terminate()
+
     async def test_history_clear_endpoint_removes_records(self) -> None:
         now = datetime(2026, 8, 1, 12, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as directory:

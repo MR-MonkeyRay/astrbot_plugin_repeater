@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
+from stat import S_ISREG
+from tempfile import NamedTemporaryFile
 from typing import Callable, Literal
 
 
@@ -270,16 +274,26 @@ class IntelligentHistoryStore:
         day = self._local_datetime(timestamp_ms).date().isoformat()
         return self.data_dir / f"{self._FILE_PREFIX}{day}{self._FILE_SUFFIX}"
 
-    def _history_paths(self) -> list[Path]:
-        if not self.data_dir.is_dir():
-            return []
-        return sorted(
-            path
-            for path in self.data_dir.glob(
-                f"{self._FILE_PREFIX}????-??-??{self._FILE_SUFFIX}"
-            )
-            if path.is_file()
-        )
+    @staticmethod
+    def _is_history_file(path: Path) -> bool:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return False
+        return S_ISREG(info.st_mode) and info.st_nlink == 1
+
+    def _history_paths(self) -> Iterator[tuple[Path, date]]:
+        for path in self.data_dir.iterdir():
+            if not path.match(f"{self._FILE_PREFIX}????-??-??{self._FILE_SUFFIX}"):
+                continue
+            try:
+                day = date.fromisoformat(path.stem.removeprefix(self._FILE_PREFIX))
+            except ValueError:
+                continue
+            if path.name != f"{self._FILE_PREFIX}{day}{self._FILE_SUFFIX}":
+                continue
+            if self._is_history_file(path):
+                yield path, day
 
     def _paths_for_range(self, start_at_ms: int, end_at_ms: int) -> list[Path]:
         day = self._local_datetime(start_at_ms).date()
@@ -289,7 +303,7 @@ class IntelligentHistoryStore:
             path = self.data_dir / (
                 f"{self._FILE_PREFIX}{day.isoformat()}{self._FILE_SUFFIX}"
             )
-            if path.is_file():
+            if self._is_history_file(path):
                 paths.append(path)
             day += timedelta(days=1)
         return paths
@@ -298,20 +312,48 @@ class IntelligentHistoryStore:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         return self._purge_sync(now_ms - RETENTION_MS)
 
+    @staticmethod
+    def _open_history_file(path: Path, mode: str):
+        """Reject links so recovery never appends to an unrelated file."""
+        if path.is_symlink():
+            raise HistoryStorageError(f"refusing history symlink {path.name}")
+
+        def open_regular(name: str, flags: int) -> int:
+            fd = os.open(name, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            try:
+                info = os.fstat(fd)
+                if not S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise HistoryStorageError(f"refusing linked history {path.name}")
+            except BaseException:
+                os.close(fd)
+                raise
+            return fd
+
+        return open(path, mode, opener=open_regular)
+
     def _append_sync(self, record: IntelligentActionRecord) -> IntelligentActionRecord:
         """Append one line; a failed write truncates the file back to its old size."""
         path = self._record_path(record.occurred_at_ms)
         path.parent.mkdir(parents=True, exist_ok=True)
         last_id = self._last_ids.get(path)
         if last_id is None:
-            existing = self._read_records_sync(path) if path.exists() else []
-            last_id = self._next_record_id(record.occurred_at_ms, existing) - 1
+            last_id = self._local_datetime(record.occurred_at_ms).date().toordinal()
+            last_id *= self._ID_STRIDE
+            if path.exists():
+                base = last_id
+                for index, row in enumerate(self._read_records_sync(path), start=1):
+                    last_id = max(last_id, base + index, row.id or 0)
         persisted = replace(record, id=last_id + 1)
         payload = (self._serialize_record(persisted) + "\n").encode("utf-8")
         try:
-            with path.open("ab") as output:
+            with self._open_history_file(path, "a+b") as output:
                 original_size = output.tell()
                 try:
+                    # 崩溃可能留下没有换行符的尾行，不能把新记录拼到它后面。
+                    if original_size:
+                        output.seek(-1, os.SEEK_END)
+                        if output.read(1) != b"\n":
+                            output.write(b"\n")
                     output.write(payload)
                     output.flush()
                     os.fsync(output.fileno())
@@ -360,51 +402,62 @@ class IntelligentHistoryStore:
     def _clear_sync(self) -> int:
         self._last_ids.clear()
         deleted = 0
-        for path in self._history_paths():
-            deleted += len(self._read_records_sync(path))
+        for path, _ in self._history_paths():
+            deleted += sum(1 for _ in self._read_records_sync(path))
             self._delete_file_sync(path)
         return deleted
 
     def _purge_sync(self, cutoff_at_ms: int) -> int:
+        cutoff_day = self._local_datetime(cutoff_at_ms).date()
         deleted = 0
-        for path in self._history_paths():
-            records = self._read_records_sync(path)
-            retained = [
-                record for record in records if record.occurred_at_ms >= cutoff_at_ms
-            ]
-            deleted += len(records) - len(retained)
+        for path, day in self._history_paths():
+            retained = []
+            expired = 0
+            for line, record in self._read_rows_sync(path):
+                # 损坏或未知版本的行保留原文，直到整个文件日期超出保留期。
+                is_expired = (
+                    day < cutoff_day
+                    if record is None
+                    else record.occurred_at_ms < cutoff_at_ms
+                )
+                if is_expired:
+                    expired += 1
+                else:
+                    retained.append(line)
+            deleted += expired
             if not retained:
                 self._last_ids.pop(path, None)
                 self._delete_file_sync(path)
-            elif len(retained) != len(records):
+            elif expired:
                 self._rewrite_records_sync(path, retained)
         return deleted
 
-    def _read_records_sync(self, path: Path) -> list[IntelligentActionRecord]:
-        records: list[IntelligentActionRecord] = []
+    def _read_records_sync(self, path: Path) -> Iterator[IntelligentActionRecord]:
+        for _, record in self._read_rows_sync(path):
+            if record is not None:
+                yield record
+
+    def _read_rows_sync(
+        self, path: Path
+    ) -> Iterator[tuple[bytes, IntelligentActionRecord | None]]:
         try:
-            with path.open(encoding="utf-8") as source:
+            with self._open_history_file(path, "rb") as source:
                 for line_number, line in enumerate(source, start=1):
                     if not line.strip():
                         continue
                     try:
                         record = self._record_from_dict(json.loads(line))
                         self._validate_record(record)
-                    except (
-                        json.JSONDecodeError,
-                        KeyError,
-                        TypeError,
-                        ValueError,
-                    ) as exc:
-                        raise HistoryStorageError(
-                            f"invalid history record in {path.name} line {line_number}"
-                        ) from exc
-                    records.append(record)
-        except UnicodeError as exc:
-            raise HistoryStorageError(f"unable to decode {path.name}") from exc
+                    except (KeyError, TypeError, ValueError, RecursionError):
+                        logging.getLogger(__name__).warning(
+                            "Skipping invalid history record in %s line %d",
+                            path.name,
+                            line_number,
+                        )
+                        record = None
+                    yield line, record
         except OSError as exc:
             raise HistoryStorageError(f"unable to read {path.name}") from exc
-        return records
 
     @staticmethod
     def _record_from_dict(payload: object) -> IntelligentActionRecord:
@@ -436,35 +489,20 @@ class IntelligentHistoryStore:
             separators=(",", ":"),
         )
 
-    def _next_record_id(
-        self,
-        occurred_at_ms: int,
-        existing: list[IntelligentActionRecord],
-    ) -> int:
-        base = self._local_datetime(occurred_at_ms).date().toordinal()
-        next_id = base * self._ID_STRIDE + len(existing) + 1
-        for record in existing:
-            if record.id is not None:
-                next_id = max(next_id, record.id + 1)
-        return next_id
-
     def _rewrite_records_sync(
         self,
         path: Path,
-        records: list[IntelligentActionRecord],
+        records: list[bytes],
     ) -> None:
-        temporary_path = path.with_name(f".{path.name}.tmp")
+        temporary_path = None
         try:
-            with temporary_path.open("w", encoding="utf-8") as output:
-                for record in records:
-                    output.write(self._serialize_record(record))
-                    output.write("\n")
+            with NamedTemporaryFile(dir=path.parent, delete=False) as output:
+                temporary_path = Path(output.name)
+                output.writelines(records)
             temporary_path.replace(path)
         except OSError as exc:
-            try:
+            if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)
-            except OSError:
-                pass
             raise HistoryStorageError(f"unable to rewrite {path.name}") from exc
 
     @staticmethod
