@@ -1068,6 +1068,7 @@ class SequencedMemoryRepeater(MemoryRepeater):
     def __init__(self, store: dict) -> None:
         super().__init__(store)
         self.put_calls = 0
+        self.second_snapshot = None
         self.first_put_started = asyncio.Event()
         self.release_first_put = asyncio.Event()
 
@@ -1076,6 +1077,8 @@ class SequencedMemoryRepeater(MemoryRepeater):
         if self.put_calls == 1:
             self.first_put_started.set()
             await self.release_first_put.wait()
+        if self.put_calls == 2:
+            self.second_snapshot = value
         if self.put_calls == 3:
             raise RuntimeError("third put failed")
         await super().put_kv_data(key, value)
@@ -4037,6 +4040,7 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "third put failed"):
             await failing_task
 
+        self.assertNotIn("failed", plugin.second_snapshot)
         saved = store["group_states"]
         self.assertIn("first", saved)
         self.assertIn("second", saved)

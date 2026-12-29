@@ -529,9 +529,10 @@ class RepeaterStateService:
                 interrupted,
                 repeat_user_count=len(state.repeated_users),
             )
-            state.pending_fingerprints.add(fingerprint)
             try:
                 async with self.save_lock:
+                    # 每次保存都会快照所有群，排队期间不能提前暴露 pending。
+                    state.pending_fingerprints.add(fingerprint)
                     await self._save_locked()
             except (asyncio.CancelledError, Exception):
                 self._restore_continuation(
