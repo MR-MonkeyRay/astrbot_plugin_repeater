@@ -177,6 +177,7 @@
         "privacy": "记录包含群聊内容，能打开本页的人都能看到。"
       },
       "common": {
+        "cancel": "取消",
         "none": "—",
         "error": "操作失败，请重试。",
         "bridge_missing": "无法连接 AstrBot，请刷新页面。"

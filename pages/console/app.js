@@ -382,12 +382,19 @@
     }
   }
 
-  function clearApiKey() {
-    const confirmed = typeof window.confirm !== "function"
-      || window.confirm(t("settings.api_key.clear_confirm"));
-    if (confirmed) {
-      void saveSettings({ clearKey: true });
-    }
+  // AstrBot 的沙盒 iframe 不允许 window.confirm。
+  function confirmAction(prefix, action) {
+    const dialog = $("#confirmation");
+    const submit = $("#confirm-action");
+    $("#confirm-message").dataset.i18n = `${prefix}.clear_confirm`;
+    $("#confirm-message").textContent = t(`${prefix}.clear_confirm`);
+    submit.dataset.i18n = `${prefix}.clear`;
+    submit.textContent = t(`${prefix}.clear`);
+    submit.onclick = () => {
+      dialog.close();
+      void action();
+    };
+    dialog.showModal();
   }
 
   function bindSettings() {
@@ -412,7 +419,9 @@
       input.addEventListener("input", renderDirty);
     });
     el.settingsReset.addEventListener("click", resetSettings);
-    el.apiKeyClear.addEventListener("click", clearApiKey);
+    el.apiKeyClear.addEventListener("click", () => {
+      confirmAction("settings.api_key", () => saveSettings({ clearKey: true }));
+    });
   }
 
   // ---------- 生成测试 ----------
@@ -682,11 +691,6 @@
   }
 
   async function clearHistory() {
-    const confirmed = typeof window.confirm !== "function"
-      || window.confirm(t("history.clear_confirm"));
-    if (!confirmed) {
-      return;
-    }
     el.historyClear.disabled = true;
     setFeedback(el.historyFeedback, t("history.clearing"));
     try {
@@ -725,9 +729,7 @@
     el.historyRefresh.addEventListener("click", () => {
       void loadHistory();
     });
-    el.historyClear.addEventListener("click", () => {
-      void clearHistory();
-    });
+    el.historyClear.addEventListener("click", () => confirmAction("history", clearHistory));
     el.historyPrev.addEventListener("click", () => {
       if (state.history.page > 1) {
         state.history.page -= 1;
@@ -750,6 +752,7 @@
     bindSettings();
     bindTests();
     bindHistory();
+    $("#confirm-cancel").addEventListener("click", () => $("#confirmation").close());
     setFormBusy(false);
     selectView(viewFromHash(), { updateHash: false });
     window.addEventListener?.("hashchange", () => {

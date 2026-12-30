@@ -124,8 +124,17 @@ class Element {
     return this.listeners.get(type)?.({ preventDefault() {}, target: this, ...event });
   }
 
+  showModal() {
+    this.open = true;
+  }
+
+  close() {
+    this.open = false;
+  }
+
   click() {
     if (this.disabled) return undefined;
+    if (this.onclick) return this.onclick();
     for (let node = this; node; node = node.parent) {
       if (node.listeners.has("click")) return node.dispatch("click", { target: this });
     }
@@ -287,7 +296,6 @@ globalThis.window = {
   location: { hash: "" },
   history: { replaceState: (_state, _title, url) => { window.location.hash = url; } },
   addEventListener() {},
-  confirm: () => true,
   AstrBotPluginPage: {
     ready: async () => {},
     getLocale: () => "zh-CN",
@@ -477,8 +485,15 @@ assert.equal($("#settings-feedback").dataset.tone, "error");
 $("#settings-reset").click();
 await settle();
 
-// 清除 Key 立即保存
+// 宿主禁用原生 confirm，取消时不发送清除请求。
 $("#api-key-clear").click();
+assert.equal($("#confirmation").open, true);
+assert.match($("#confirm-message").textContent, /API Key/);
+$("#confirm-cancel").click();
+assert.equal($("#confirmation").open, false);
+assert.equal(calls.configPosts.length, postsBefore);
+$("#api-key-clear").click();
+$("#confirm-action").click();
 await settle();
 assert.equal(calls.configPosts.at(-1).api_key, "");
 assert.equal($("#api-key-state").dataset.state, "empty");
@@ -548,6 +563,11 @@ await settle();
 assert.equal(calls.history.at(-1).page, 2);
 
 $("#history-clear").click();
+assert.match($("#confirm-message").textContent, /所有时间范围/);
+$("#confirm-cancel").click();
+assert.equal(calls.clears, 0);
+$("#history-clear").click();
+$("#confirm-action").click();
 await settle();
 assert.equal(calls.clears, 1);
 assert.equal(calls.history.at(-1).page, 1);

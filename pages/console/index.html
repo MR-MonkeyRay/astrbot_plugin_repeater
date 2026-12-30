@@ -208,6 +208,13 @@
         </div>
       </section>
     </main>
+    <dialog class="panel confirmation" id="confirmation" aria-labelledby="confirm-message">
+      <p id="confirm-message"></p>
+      <div class="confirm-actions">
+        <button type="button" class="button button-ghost" id="confirm-cancel" data-i18n="common.cancel">取消</button>
+        <button type="button" class="button button-danger" id="confirm-action"></button>
+      </div>
+    </dialog>
     <script src="/api/plugin/page/bridge-sdk.js"></script>
     <script src="./app.js"></script>
   </body>

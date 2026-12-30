@@ -319,6 +319,7 @@
         "privacy": "Records contain group messages. Anyone who can open this page can read them."
       },
       "common": {
+        "cancel": "Cancel",
         "none": "—",
         "error": "Something went wrong. Try again.",
         "bridge_missing": "Couldn't connect to AstrBot. Refresh the page."

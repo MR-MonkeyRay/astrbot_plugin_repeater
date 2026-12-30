@@ -542,6 +542,23 @@ input::placeholder {
   background: var(--red-soft);
 }
 
+.confirmation {
+  width: min(400px, calc(100% - 32px));
+  padding: 20px;
+  color: var(--ink);
+}
+
+.confirmation::backdrop {
+  background: rgb(0 0 0 / 38%);
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+}
+
 .feedback {
   min-height: 1.6em;
   color: var(--muted);
