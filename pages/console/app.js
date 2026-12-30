@@ -564,33 +564,31 @@
     return list;
   }
 
-  function toggleRecord(row, detail) {
-    const open = !row.classList.contains("is-open");
-    el.historyRows.querySelectorAll(".record.is-open").forEach((other) => {
-      if (other !== row) {
-        other.classList.remove("is-open");
-        other.setAttribute("aria-expanded", "false");
-        other.nextElementSibling.hidden = true;
-      }
-    });
-    row.classList.toggle("is-open", open);
-    row.setAttribute("aria-expanded", String(open));
-    detail.hidden = !open;
+  function setExpanded(row, expanded) {
+    row.classList.toggle("is-open", expanded);
+    row.querySelector("button").setAttribute("aria-expanded", String(expanded));
+    row.nextElementSibling.hidden = !expanded;
   }
 
   function renderRecords(records) {
     el.historyRows.replaceChildren();
     el.historyEmpty.hidden = records.length > 0;
     records.forEach((record, index) => {
-      const detailId = `record-${record.id ?? index}`;
+      const detailId = `record-${index}`;
       const row = document.createElement("tr");
       row.className = "record";
-      row.tabIndex = 0;
-      row.setAttribute("aria-expanded", "false");
-      row.setAttribute("aria-controls", detailId);
-      row.setAttribute("aria-label", t("history.detail.toggle"));
-      cell(row, formatTime(record.occurred_at_ms));
-      cell(row, t(`history.kind.${record.kind}`, {}, record.kind));
+      const kind = t(`history.kind.${record.kind}`, {}, record.kind);
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "record-toggle";
+      toggle.textContent = formatTime(record.occurred_at_ms);
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.setAttribute("aria-controls", detailId);
+      toggle.setAttribute("aria-label", t("history.detail.toggle", {
+        time: toggle.textContent, kind, number: index + 1,
+      }));
+      cell(row, toggle);
+      cell(row, kind);
       cell(row, t(`history.source.${record.source}`, {}, record.source), "cell-muted");
       cell(row, outcomeBadge(record));
       const model = record.model || t("history.provider.default_model");
@@ -605,12 +603,10 @@
       const detailCell = cell(detail, detailList(record));
       detailCell.colSpan = 7;
 
-      row.addEventListener("click", () => toggleRecord(row, detail));
-      row.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          toggleRecord(row, detail);
-        }
+      row.addEventListener("click", () => {
+        const previous = el.historyRows.querySelector(".record.is-open");
+        if (previous) setExpanded(previous, false);
+        if (row !== previous) setExpanded(row, true);
       });
       el.historyRows.append(row, detail);
     });

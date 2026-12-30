@@ -875,12 +875,24 @@ th {
 }
 
 .record td:first-child {
-  position: relative;
-  padding-left: 30px;
-  white-space: nowrap;
+  padding: 0;
 }
 
-.record td:first-child::before {
+.record-toggle {
+  position: relative;
+  padding: 10px 12px 10px 30px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  cursor: pointer;
+}
+
+.record-toggle:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: -3px;
+}
+
+.record-toggle::before {
   content: "";
   position: absolute;
   top: 50%;
@@ -893,7 +905,7 @@ th {
   transition: transform 0.15s;
 }
 
-.record.is-open td:first-child::before {
+.record-toggle[aria-expanded="true"]::before {
   transform: translateY(-70%) rotate(45deg);
 }
 

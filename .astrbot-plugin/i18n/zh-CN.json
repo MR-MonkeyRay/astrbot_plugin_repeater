@@ -159,7 +159,7 @@
           "default_model": "默认模型"
         },
         "detail": {
-          "toggle": "展开或收起详情",
+          "toggle": "{time}，{kind}，第 {number} 条记录详情",
           "message_text": "复读内容",
           "prompt": "请求内容",
           "completion": "生成结果",

@@ -126,7 +126,9 @@ class Element {
 
   click() {
     if (this.disabled) return undefined;
-    return this.dispatch("click");
+    for (let node = this; node; node = node.parent) {
+      if (node.listeners.has("click")) return node.dispatch("click", { target: this });
+    }
   }
 
   focus() {
@@ -512,15 +514,24 @@ assert.equal(secondRow.children[3].textContent, "失败：超时");
 assert.equal(secondRow.children[4].textContent, "OpenAI 兼容直连 / 默认模型");
 assert.equal(secondRow.children[5].textContent, "—");
 
-firstRow.click();
-assert.equal(firstRow.getAttribute("aria-expanded"), "true");
+const firstToggle = firstRow.querySelector("button");
+const secondToggle = secondRow.querySelector("button");
+assert.match(firstToggle.getAttribute("aria-label"), /智能打断/);
+assert.match(secondToggle.getAttribute("aria-label"), /智能顶替禁言提示/);
+assert.equal(firstToggle.getAttribute("aria-controls"), firstDetail.id);
+firstToggle.click();
+assert.equal(firstToggle.getAttribute("aria-expanded"), "true");
 assert.equal(firstDetail.hidden, false);
 assert.match(firstDetail.textContent, /今晚吃什么/);
 assert.match(firstDetail.textContent, /3 人/);
-secondRow.dispatch("keydown", { key: "Enter" });
+secondToggle.click();
+assert.equal(firstToggle.getAttribute("aria-expanded"), "false");
 assert.equal(firstDetail.hidden, true);
 assert.equal(secondDetail.hidden, false);
 assert.match(secondDetail.textContent, /60 秒/);
+secondRow.click();
+assert.equal(secondToggle.getAttribute("aria-expanded"), "false");
+assert.equal(secondDetail.hidden, true);
 
 $('.segment[data-window="7d"]').click();
 await settle();

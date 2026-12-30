@@ -301,7 +301,7 @@
           "default_model": "Default model"
         },
         "detail": {
-          "toggle": "Show or hide details",
+          "toggle": "{time}, {kind}, details for record {number}",
           "message_text": "Repeated message",
           "prompt": "Request",
           "completion": "Result",
