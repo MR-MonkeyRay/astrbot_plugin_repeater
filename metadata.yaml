@@ -1,6 +1,8 @@
 name: astrbot_plugin_repeater
 display_name: 复读机
-desc: 自动复读群消息的娱乐插件，支持按群独立开关、概率打断、可选 LLM调用、复读机控制台和七日调用记录。
-version: v1.8.1
+short_desc: 群聊自动复读与随机打断，可选 LLM 生成文案。
+desc: 群内多人连续发送相同内容时自动复读或随机打断；支持按群开关、打断后禁言、顶替禁言，以及由 LLM 生成打断文案和禁言提示。
+version: v1.9.0
+astrbot_version: ">=4.28"
 author: MR-MonkeyRay
 repo: https://github.com/MR-MonkeyRay/astrbot_plugin_repeater
