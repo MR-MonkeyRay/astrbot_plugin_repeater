@@ -97,6 +97,7 @@
         "empty": "点击「生成」预览群聊中的效果。",
         "failed": "生成失败：{message}",
         "bot": "机器人",
+        "avatar": "复",
         "latency": "{latency} ms"
       },
       "history": {
@@ -148,6 +149,7 @@
           "fallback": "已回退",
           "failed": "失败"
         },
+        "failure_label": "{label}：{reason}",
         "failure": {
           "provider_resolution_failed": "供应商不可用",
           "request_failed": "请求失败",

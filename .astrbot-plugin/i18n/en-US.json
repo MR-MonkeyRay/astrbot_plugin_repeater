@@ -239,6 +239,7 @@
         "empty": "Select Generate to preview it as a group message.",
         "failed": "Generation failed: {message}",
         "bot": "Bot",
+        "avatar": "R",
         "latency": "{latency} ms"
       },
       "history": {
@@ -290,6 +291,7 @@
           "fallback": "Fell back",
           "failed": "Failed"
         },
+        "failure_label": "{label}: {reason}",
         "failure": {
           "provider_resolution_failed": "Provider unavailable",
           "request_failed": "Request failed",

@@ -230,7 +230,15 @@ const $ = (selector) => {
 
 // ---------- 模拟 AstrBot Page bridge ----------
 
-const messages = JSON.parse(readFileSync(".astrbot-plugin/i18n/zh-CN.json", "utf8"));
+const messages = Object.fromEntries(["zh-CN", "en-US"].map((locale) => [
+  locale, JSON.parse(readFileSync(`.astrbot-plugin/i18n/${locale}.json`, "utf8")),
+]));
+let locale = "zh-CN";
+let contextChanged;
+function changeLocale(nextLocale) {
+  locale = nextLocale;
+  contextChanged({ locale });
+}
 
 const savedPayload = (overrides = {}) => ({
   mode: "openai_compatible",
@@ -291,6 +299,7 @@ let current = savedPayload();
 const calls = { configPosts: [], history: [], models: [], clears: 0, tests: [] };
 let failNextConfigPost = false;
 let historyCleared = false;
+let holdHistory;
 
 globalThis.window = {
   location: { hash: "" },
@@ -298,10 +307,13 @@ globalThis.window = {
   addEventListener() {},
   AstrBotPluginPage: {
     ready: async () => {},
-    getLocale: () => "zh-CN",
-    onContext: (handler) => handler({ isDark: false }),
+    getLocale: () => locale,
+    onContext: (handler) => {
+      contextChanged = handler;
+      handler({ locale, isDark: false });
+    },
     t: (key, fallback) => {
-      const value = key.split(".").reduce((node, part) => node?.[part], messages);
+      const value = key.split(".").reduce((node, part) => node?.[part], messages[locale]);
       return typeof value === "string" ? value : fallback;
     },
     apiGet: async (endpoint, params) => {
@@ -315,6 +327,7 @@ globalThis.window = {
       }
       if (endpoint === "console/history") {
         calls.history.push({ ...params });
+        if (holdHistory) await holdHistory;
         return {
           summary: historyCleared
             ? { total: 0 }
@@ -463,6 +476,13 @@ $("#provider").value = "provider-b";
 $("#provider").dispatch("change");
 await settle();
 assert.equal(calls.models.at(-1), "provider-b");
+changeLocale("en-US");
+assert.equal($("#provider").value, "provider-b");
+assert.equal($("#provider").children[0].textContent, "Follow the triggering conversation");
+assert.equal($("#timeout-pill").textContent, "Timeout 15 s");
+assert.equal($("#settings-feedback").textContent, "Unsaved changes");
+assert.equal($("#api-key").value, "unsaved-direct-only");
+changeLocale("zh-CN");
 await $("#settings-form").dispatch("submit");
 await settle();
 assert.equal(calls.configPosts.at(-1).provider_id, "provider-b");
@@ -504,6 +524,11 @@ assert.equal($("#api-key-clear").hidden, true);
 $("#tab-tests").click();
 const [interruptCard, muteCard] = root.querySelectorAll(".test");
 interruptCard.querySelector(".test-run").click();
+contextChanged({ isDark: true });
+assert.equal(interruptCard.querySelector(".test-run").textContent, "生成中…");
+changeLocale("en-US");
+assert.equal(interruptCard.querySelector(".test-run").textContent, "Generating…");
+changeLocale("zh-CN");
 muteCard.querySelector(".test-run").click();
 await settle();
 assert.deepEqual(calls.tests, ["interrupt", "mute"]);
@@ -548,6 +573,22 @@ secondRow.click();
 assert.equal(secondToggle.getAttribute("aria-expanded"), "false");
 assert.equal(secondDetail.hidden, true);
 
+firstToggle.focus();
+firstToggle.click();
+changeLocale("en-US");
+assert.equal(interruptCard.querySelector(".test-run").textContent, "Generate again");
+assert.equal(interruptCard.querySelector(".message-name").textContent, "Bot");
+assert.equal(interruptCard.querySelector(".message-bubble").textContent, "interrupt reply");
+const englishRows = $("#history-rows").children;
+assert.equal(englishRows[0].children[1].textContent, "Smart interrupt");
+assert.equal(englishRows[2].children[3].textContent, "Failed: Timed out");
+assert.equal(englishRows[1].hidden, false);
+assert.match(englishRows[0].querySelector("button").getAttribute("aria-label"), /Smart interrupt/);
+assert.equal(document.activeElement, englishRows[0].querySelector("button"));
+assert.match(englishRows[1].textContent, /Members repeating/);
+assert.equal(calls.history.length, 1, "translation does not reload records");
+changeLocale("zh-CN");
+
 $('.segment[data-window="7d"]').click();
 await settle();
 assert.equal(calls.history.at(-1).window, "7d");
@@ -558,9 +599,18 @@ $("#history-kind").dispatch("change");
 await settle();
 assert.equal(calls.history.at(-1).kind, "proxy_mute");
 
+let resumeHistory;
+holdHistory = new Promise(resolve => { resumeHistory = resolve; });
 $("#history-next").click();
-await settle();
+changeLocale("en-US");
+$("#history-refresh").click();
+$("#tab-history").click();
 assert.equal(calls.history.at(-1).page, 2);
+resumeHistory();
+holdHistory = null;
+await settle();
+assert.equal($("#history-page").textContent, "Page 2 of 2");
+changeLocale("zh-CN");
 
 $("#history-clear").click();
 assert.match($("#confirm-message").textContent, /所有时间范围/);

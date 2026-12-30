@@ -65,7 +65,9 @@
     busy: false,
     modelRequest: 0,
     providerModels: new Map(),
-    history: { window: "24h", kind: "all", page: 1, totalPages: 1, request: 0 },
+    history: { window: "24h", kind: "all", page: 1, totalPages: 1, request: 0, data: null },
+    testResults: new Map(),
+    notices: new Map(),
   };
 
   // ---------- 文案 ----------
@@ -99,12 +101,23 @@
   }
 
   function setFeedback(node, message = "", tone = "") {
+    state.notices.delete(node);
     node.textContent = message;
     if (tone) {
       node.dataset.tone = tone;
     } else {
       delete node.dataset.tone;
     }
+  }
+
+  function localize(node, key) {
+    node.setAttribute("data-i18n", key);
+    node.textContent = t(key);
+  }
+
+  function showNotice(node, key, tone = "", values = {}) {
+    setFeedback(node, t(key, values), tone);
+    state.notices.set(node, { key, values });
   }
 
   // ---------- 标签页 ----------
@@ -210,13 +223,12 @@
     return node;
   }
 
-  function renderProviders(saved) {
+  function renderProviders(saved, selected = saved.provider_id || "") {
     const providers = Array.isArray(saved.providers) ? saved.providers : [];
     el.provider.replaceChildren(option("", t("settings.provider.follow_session")));
     providers.forEach((provider) => {
       el.provider.append(option(provider.id, provider.label || provider.id));
     });
-    const selected = saved.provider_id || "";
     if (selected && !providers.some(({ id }) => id === selected)) {
       el.provider.append(option(selected, t("settings.provider.missing", { id: selected })));
     }
@@ -264,7 +276,7 @@
     el.settingsReset.hidden = !dirty;
     el.settingsSave.disabled = state.busy || !dirty;
     if (dirty) {
-      setFeedback(el.settingsFeedback, t("settings.dirty"), "dirty");
+      showNotice(el.settingsFeedback, "settings.dirty", "dirty");
     } else if (el.settingsFeedback.dataset.tone === "dirty") {
       setFeedback(el.settingsFeedback);
     }
@@ -291,14 +303,18 @@
     el.apiKey.value = "";
     el.model.value = saved.model || "";
     el.timeoutPill.hidden = !Number.isFinite(saved.timeout_seconds);
-    el.timeoutPill.textContent = t("settings.timeout", { seconds: saved.timeout_seconds });
-    renderFeatures(saved.features);
-    renderModeFields();
+    renderSettingsLabels(saved);
     setFormBusy(false);
     void loadModels();
     if (saved.provider_catalog_available === false) {
-      setFeedback(el.settingsFeedback, t("settings.provider.unavailable"), "error");
+      showNotice(el.settingsFeedback, "settings.provider.unavailable", "error");
     }
+  }
+
+  function renderSettingsLabels(saved) {
+    el.timeoutPill.textContent = t("settings.timeout", { seconds: saved.timeout_seconds });
+    renderFeatures(saved.features);
+    renderModeFields();
   }
 
   async function loadSettings() {
@@ -342,7 +358,7 @@
 
   async function saveSettings({ clearKey = false } = {}) {
     if (!state.saved) {
-      setFeedback(el.settingsFeedback, t("settings.not_loaded"), "error");
+      showNotice(el.settingsFeedback, "settings.not_loaded", "error");
       return;
     }
     const body = draft();
@@ -350,7 +366,7 @@
       body.mode === MODE_DIRECT
       && (!body.api_base || !body.model || (!body.api_key && !state.saved.api_key_configured && !clearKey))
     ) {
-      setFeedback(el.settingsFeedback, t("settings.direct_incomplete"), "error");
+      showNotice(el.settingsFeedback, "settings.direct_incomplete", "error");
       return;
     }
     if (clearKey) {
@@ -359,7 +375,7 @@
       delete body.api_key;
     }
     setFormBusy(true);
-    setFeedback(el.settingsFeedback, t("settings.saving"));
+    showNotice(el.settingsFeedback, "settings.saving");
     try {
       const data = await bridge.apiPost("console/config", body);
       // 直连保存不查询 AstrBot 目录，空列表不代表先前加载的供应商已失效。
@@ -368,7 +384,7 @@
         data.provider_catalog_available = state.saved.provider_catalog_available;
       }
       renderSettings(data);
-      setFeedback(el.settingsFeedback, t("settings.saved"), "success");
+      showNotice(el.settingsFeedback, "settings.saved", "success");
     } catch (error) {
       setFormBusy(false);
       setFeedback(el.settingsFeedback, errorMessage(error), "error");
@@ -386,10 +402,8 @@
   function confirmAction(prefix, action) {
     const dialog = $("#confirmation");
     const submit = $("#confirm-action");
-    $("#confirm-message").dataset.i18n = `${prefix}.clear_confirm`;
-    $("#confirm-message").textContent = t(`${prefix}.clear_confirm`);
-    submit.dataset.i18n = `${prefix}.clear`;
-    submit.textContent = t(`${prefix}.clear`);
+    localize($("#confirm-message"), `${prefix}.clear_confirm`);
+    localize(submit, `${prefix}.clear`);
     submit.onclick = () => {
       dialog.close();
       void action();
@@ -439,7 +453,7 @@
     const avatar = document.createElement("span");
     avatar.className = "message-avatar";
     avatar.setAttribute("aria-hidden", "true");
-    avatar.textContent = error ? "!" : "复";
+    avatar.textContent = error ? "!" : t("tests.avatar");
     const name = document.createElement("span");
     name.className = "message-name";
     name.textContent = t("tests.bot");
@@ -463,15 +477,9 @@
     return DIRECT_PROVIDER_IDS.has(providerId) ? t("history.provider.openai_compatible") : providerId;
   }
 
-  async function runTest(card) {
-    const kind = card.dataset.kind;
-    const button = card.querySelector(".test-run");
+  function renderTestResult(card, { data, error }) {
     const chat = card.querySelector(".chat");
-    button.disabled = true;
-    button.textContent = t("tests.running");
-    card.classList.add("is-running");
-    try {
-      const data = await bridge.apiPost(`console/test/${kind}`, {});
+    if (data) {
       chat.replaceChildren(chatMessage(data.text || "", {
         meta: [
           tag(providerLabel(data.provider_id)),
@@ -479,15 +487,30 @@
           tag(t("tests.latency", { latency: data.latency_ms ?? 0 })),
         ],
       }));
-    } catch (error) {
+    } else {
       chat.replaceChildren(chatMessage(
         t("tests.failed", { message: errorMessage(error) }),
         { error: true },
       ));
+    }
+  }
+
+  async function runTest(card) {
+    const kind = card.dataset.kind;
+    const button = card.querySelector(".test-run");
+    button.disabled = true;
+    localize(button, "tests.running");
+    card.classList.add("is-running");
+    try {
+      const data = await bridge.apiPost(`console/test/${kind}`, {});
+      state.testResults.set(card, { data });
+    } catch (error) {
+      state.testResults.set(card, { error });
     } finally {
       card.classList.remove("is-running");
       button.disabled = false;
-      button.textContent = t("tests.rerun");
+      localize(button, "tests.rerun");
+      renderTestResult(card, state.testResults.get(card));
       if (!$("#view-history").hidden) {
         void loadHistory();
       }
@@ -538,7 +561,9 @@
     badge.dataset.outcome = record.outcome;
     const label = t(`history.outcome.${record.outcome}`, {}, record.outcome);
     badge.textContent = record.failure_code
-      ? `${label}：${t(`history.failure.${record.failure_code}`, {}, record.failure_code)}`
+      ? t("history.failure_label", {
+        label, reason: t(`history.failure.${record.failure_code}`, {}, record.failure_code),
+      })
       : label;
     return badge;
   }
@@ -641,22 +666,30 @@
       : "";
   }
 
-  function renderPager(pagination = {}) {
-    const history = state.history;
-    history.totalPages = Math.max(1, Number(pagination.total_pages) || 1);
-    history.page = Math.min(Math.max(1, Number(pagination.page) || 1), history.totalPages);
+  function renderHistoryLabels(data) {
+    renderRange(data.range);
+    renderRecords(Array.isArray(data.records) ? data.records : []);
     el.historyPage.textContent = t("history.pagination.page", {
-      page: history.page,
-      total: history.totalPages,
+      page: data.pagination?.page || 1,
+      total: state.history.totalPages,
     });
+  }
+
+  function renderHistory(data) {
+    const history = state.history;
+    history.data = data;
+    history.totalPages = data.pagination?.total_pages || 1;
+    history.page = data.pagination?.page || 1;
     el.historyPrev.disabled = history.page <= 1;
     el.historyNext.disabled = history.page >= history.totalPages;
+    renderSummary(data.summary);
+    renderHistoryLabels(data);
   }
 
   async function loadHistory() {
     const request = ++state.history.request;
     el.historyRefresh.disabled = true;
-    setFeedback(el.historyFeedback, t("history.loading"));
+    showNotice(el.historyFeedback, "history.loading");
     try {
       const data = await bridge.apiGet("console/history", {
         window: state.history.window,
@@ -667,20 +700,14 @@
       if (request !== state.history.request) {
         return false;
       }
-      renderSummary(data.summary);
-      renderRange(data.range);
-      renderRecords(Array.isArray(data.records) ? data.records : []);
-      renderPager(data.pagination);
+      renderHistory(data);
       setFeedback(el.historyFeedback);
       return true;
     } catch (error) {
       if (request !== state.history.request) {
         return false;
       }
-      renderSummary();
-      renderRange(null);
-      renderRecords([]);
-      renderPager();
+      renderHistory({});
       setFeedback(el.historyFeedback, errorMessage(error), "error");
       return false;
     } finally {
@@ -692,16 +719,14 @@
 
   async function clearHistory() {
     el.historyClear.disabled = true;
-    setFeedback(el.historyFeedback, t("history.clearing"));
+    showNotice(el.historyFeedback, "history.clearing");
     try {
       const data = await bridge.apiPost("console/history/clear", {});
       state.history.page = 1;
       if (await loadHistory()) {
-        setFeedback(
-          el.historyFeedback,
-          t("history.cleared", { count: Number(data?.deleted) || 0 }),
-          "success",
-        );
+        showNotice(el.historyFeedback, "history.cleared", "success", {
+          count: Number(data?.deleted) || 0,
+        });
       }
     } catch (error) {
       setFeedback(el.historyFeedback, errorMessage(error), "error");
@@ -763,11 +788,24 @@
       return;
     }
     bridge.onContext?.(() => {
+      if (state.ready && bridge.getLocale?.() === document.documentElement.lang) return;
       applyTranslations();
       if (state.saved) {
-        renderFeatures(state.saved.features);
-        renderModeFields();
-        renderDirty();
+        renderProviders(state.saved, el.provider.value);
+        renderSettingsLabels(state.saved);
+      }
+      state.notices.forEach(({ key, values }, node) => {
+        node.textContent = t(key, values);
+      });
+      state.testResults.forEach((result, card) => renderTestResult(card, result));
+      if (state.history.data) {
+        const rows = Array.from(el.historyRows.querySelectorAll(".record"));
+        const open = rows.findIndex((row) => row.classList.contains("is-open"));
+        const focused = rows.findIndex((row) => row.querySelector("button") === document.activeElement);
+        renderHistoryLabels(state.history.data);
+        const translated = el.historyRows.querySelectorAll(".record");
+        if (open >= 0) setExpanded(translated[open], true);
+        if (focused >= 0) translated[focused].querySelector("button").focus();
       }
     });
     try {
