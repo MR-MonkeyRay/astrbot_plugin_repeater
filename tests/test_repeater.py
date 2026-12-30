@@ -4412,6 +4412,36 @@ class IntelligentHistoryStoreTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(details["repeat_user_count"], 3)
 
+    async def test_expiring_last_page_returns_the_new_last_page(self) -> None:
+        now = datetime(2026, 8, 1, 12, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            store = IntelligentHistoryStore(Path(directory), clock=lambda: now)
+            await store.initialize()
+            for hours in (24, 12, 6):
+                occurred = now - timedelta(hours=hours)
+                await store.append(
+                    IntelligentActionRecord(
+                        occurred_at_ms=int(occurred.timestamp() * 1000),
+                        kind="interrupt",
+                        source="runtime",
+                        outcome="success",
+                        provider_id=None,
+                        model="",
+                        group_id=str(hours),
+                        mute_duration_seconds=None,
+                        latency_ms=1,
+                    )
+                )
+            last = await store.query(window="24h", page=2, page_size=2)
+            self.assertEqual([r.group_id for r in last.records], ["24"])
+            now += timedelta(seconds=1)
+            refreshed = await store.query(window="24h", page=2, page_size=2)
+            self.assertEqual((refreshed.page, refreshed.total_pages), (1, 1))
+            self.assertEqual([r.group_id for r in refreshed.records], ["6", "12"])
+            now += timedelta(days=1)
+            empty = await store.query(window="24h", page=2, page_size=2)
+            self.assertEqual((empty.page, empty.total_pages, empty.records), (1, 1, ()))
+
     async def test_daily_files_persist_records_across_restarts(self) -> None:
         now = datetime(2026, 8, 1, 12, tzinfo=timezone.utc)
         now_ms = int(now.timestamp() * 1000)

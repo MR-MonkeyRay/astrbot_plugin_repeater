@@ -157,7 +157,7 @@ class IntelligentHistoryStore:
             start_at_ms, end_at_ms, timezone_name, display_timezone = (
                 self._window_bounds(window, now)
             )
-            summary, records = await self._run_sync(
+            summary, page, total_pages, records = await self._run_sync(
                 self._query_sync,
                 start_at_ms,
                 end_at_ms,
@@ -165,7 +165,6 @@ class IntelligentHistoryStore:
                 page,
                 page_size,
             )
-        total_pages = max(1, (summary["total"] + page_size - 1) // page_size)
         return HistoryPage(
             window=window,
             start_at_ms=start_at_ms,
@@ -183,7 +182,7 @@ class IntelligentHistoryStore:
             page=page,
             page_size=page_size,
             total_pages=total_pages,
-            records=tuple(records),
+            records=records,
         )
 
     async def purge_expired(self) -> int:
@@ -375,7 +374,7 @@ class IntelligentHistoryStore:
         kind: HistoryKind | None,
         page: int,
         page_size: int,
-    ) -> tuple[dict[str, int], list[IntelligentActionRecord]]:
+    ) -> tuple[dict[str, int], int, int, tuple[IntelligentActionRecord, ...]]:
         summary = {
             "total": 0,
             "interrupt": 0,
@@ -400,8 +399,11 @@ class IntelligentHistoryStore:
             key=lambda record: (record.occurred_at_ms, record.id or 0),
             reverse=True,
         )
+        # A rolling window can lose its last page between two requests.
+        total_pages = max(1, (len(matching) + page_size - 1) // page_size)
+        page = min(page, total_pages)
         offset = (page - 1) * page_size
-        return summary, matching[offset : offset + page_size]
+        return summary, page, total_pages, tuple(matching[offset : offset + page_size])
 
     def _clear_sync(self) -> int:
         self._last_ids.clear()
