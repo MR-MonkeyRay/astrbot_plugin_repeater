@@ -180,12 +180,13 @@
   }
 
   function draft() {
+    const mode = currentMode();
     return {
-      mode: currentMode(),
+      mode,
       provider_id: el.provider.value.trim(),
       api_base: el.apiBase.value.trim(),
       model: el.model.value.trim(),
-      api_key: el.apiKey.value.trim(),
+      api_key: mode === MODE_DIRECT ? el.apiKey.value.trim() : "",
     };
   }
 
@@ -361,6 +362,11 @@
     setFeedback(el.settingsFeedback, t("settings.saving"));
     try {
       const data = await bridge.apiPost("console/config", body);
+      // 直连保存不查询 AstrBot 目录，空列表不代表先前加载的供应商已失效。
+      if (data.mode === MODE_DIRECT && !data.provider_catalog_available) {
+        data.providers = state.saved.providers;
+        data.provider_catalog_available = state.saved.provider_catalog_available;
+      }
       renderSettings(data);
       setFeedback(el.settingsFeedback, t("settings.saved"), "success");
     } catch (error) {

@@ -332,7 +332,9 @@ globalThis.window = {
             ? Boolean(body.api_key)
             : current.api_key_configured,
         });
-        return current;
+        return body.mode === "openai_compatible"
+          ? { ...current, provider_catalog_available: false, providers: [] }
+          : current;
       }
       if (endpoint.startsWith("console/test/")) {
         const kind = endpoint.slice("console/test/".length);
@@ -437,6 +439,30 @@ await $("#settings-form").dispatch("submit");
 await settle();
 assert.equal(Object.hasOwn(calls.configPosts.at(-1), "api_key"), false);
 assert.equal(calls.configPosts.at(-1).model, "direct-model-2");
+
+// 直连保存不会返回 AstrBot 目录，切回时应仍能选择另一供应商。
+$("#api-key").value = "unsaved-direct-only";
+$("#api-key").dispatch("input");
+astrbotMode.checked = true;
+$('input[value="openai_compatible"]').checked = false;
+astrbotMode.dispatch("change");
+await settle();
+assert.equal($("#provider").disabled, false);
+assert.ok($("#provider").children.some((item) => item.value === "provider-b"));
+$("#provider").value = "provider-b";
+$("#provider").dispatch("change");
+await settle();
+assert.equal(calls.models.at(-1), "provider-b");
+await $("#settings-form").dispatch("submit");
+await settle();
+assert.equal(calls.configPosts.at(-1).provider_id, "provider-b");
+assert.equal(Object.hasOwn(calls.configPosts.at(-1), "api_key"), false);
+assert.equal($("#api-key-state").dataset.state, "saved");
+astrbotMode.checked = false;
+$('input[value="openai_compatible"]').checked = true;
+$('input[value="openai_compatible"]').dispatch("change");
+await $("#settings-form").dispatch("submit");
+await settle();
 
 // 直连模式缺少必填项时不发请求
 const postsBefore = calls.configPosts.length;
