@@ -1,167 +1,185 @@
 {
+  "metadata": {
+    "display_name": "复读机",
+    "short_desc": "群聊自动复读与随机打断，可选 LLM 生成文案。",
+    "desc": "群内多人连续发送相同内容时自动复读或随机打断；支持按群开关、打断后禁言、顶替禁言，以及由 LLM 生成打断文案和禁言提示。"
+  },
   "pages": {
-    "intelligent-console": {
+    "console": {
       "title": "复读机控制台",
-      "eyebrow": "REPEATER / LLM CALL CONSOLE",
+      "description": "配置 LLM 供应商、测试生成效果、查看调用记录",
       "heading": "复读机控制台",
-      "intro": "配置智能打断与智能禁言提示共用的 LLM供应商，使用固定模拟输入验证LLM调用结果，并查看近七天的调用记录。LLM调用测试结果仅返回当前页面，不发送群消息、不执行禁言，也不修改复读状态。",
-      "navigation": {
+      "intro": "配置智能打断与智能禁言提示共用的 LLM 供应商，测试生成效果，查看近 7 天的调用记录。",
+      "status": {
+        "label": "智能功能状态",
+        "interrupt": "智能打断",
+        "mute": "智能禁言提示",
+        "on": "已启用",
+        "off": "未启用",
+        "hint": "在插件配置中开关"
+      },
+      "tabs": {
         "label": "页面导航",
-        "configuration": "LLM供应商设置",
-        "tests": "LLM调用测试",
+        "settings": "供应商设置",
+        "tests": "生成测试",
         "history": "调用记录"
       },
-      "configuration": {
-        "kicker": "智能打断与禁言提示共用",
-        "title": "LLM供应商配置",
+      "settings": {
+        "title": "LLM 供应商",
+        "description": "智能打断与智能禁言提示共用此设置。超时时间请在插件配置中修改。",
         "mode": {
-          "label": "供应商接入方式",
+          "label": "接入方式",
           "astrbot": "AstrBot 聊天供应商",
+          "astrbot_hint": "使用 AstrBot 中已配置的供应商",
           "openai_compatible": "OpenAI 兼容直连",
-          "astrbot_description": "复用 AstrBot 中已配置的聊天供应商",
-          "astrbot_help": "复用 AstrBot 中已配置的聊天供应商。未指定供应商时，运行消息会跟随触发会话；LLM调用测试必须先选择并保存供应商。",
-          "manual_help": "直接调用 OpenAI 兼容服务，不读取 AstrBot 的供应商或模型目录。LLM调用前必须保存 API Base URL、API Key 和自定义模型 ID。",
-          "manual_description": "直接调用 OpenAI 兼容服务"
+          "openai_compatible_hint": "直接请求任意 OpenAI 兼容接口"
         },
         "provider": {
           "label": "聊天供应商",
-          "empty": "留空：跟随触发会话",
-          "help": "未指定供应商时，运行消息会跟随触发群消息的会话；LLM调用测试不能使用该设置。"
+          "follow_session": "跟随触发会话",
+          "hint": "留空时跟随触发消息所在会话的供应商；生成测试需要指定供应商。",
+          "missing": "{id}（已不存在）",
+          "unavailable": "无法读取聊天供应商列表。"
         },
-        "manual_api_base": {
+        "api_base": {
           "label": "API Base URL",
-          "placeholder": "例如 http://localhost:8000/v1",
-          "help": "仅用于 OpenAI 兼容直连。填写服务根路径（可含服务要求的版本路径）；LLM调用还需要已保存的 API Key 与自定义模型 ID。"
+          "placeholder": "https://api.example.com/v1",
+          "hint": "通常以 /v1 结尾；不能包含账号、密码或查询串。"
         },
-        "manual_api_key": {
+        "api_key": {
           "label": "API Key",
-          "placeholder": "留空以保留已保存的 Key",
-          "help": "仅用于 OpenAI 兼容直连。留空可保留已保存的 Key；本页不会显示 Key。LLM调用还需要 API Base URL 和自定义模型 ID。",
-          "configured": "已保存；页面不会显示 Key。",
-          "not_configured": "尚未保存 API Key。",
-          "clear": "清除已保存的 Key",
-          "clear_confirm": "清除已保存的 API Key？此操作会立即保存配置，且无法撤销。"
+          "placeholder_saved": "已保存，留空保持不变",
+          "placeholder_empty": "输入 API Key",
+          "saved": "已保存",
+          "empty": "未保存",
+          "clear": "清除",
+          "clear_confirm": "清除已保存的 API Key？此操作会立即保存。",
+          "hint": "保存后不会在页面上显示。"
         },
         "model": {
-          "label": "自定义模型 ID",
-          "placeholder": "AstrBot 模式通常留空，不覆盖聊天供应商的模型",
-          "manual_placeholder": "OpenAI 兼容直连模式必须填写自定义模型 ID",
-          "help": "仅需覆盖所选聊天供应商的模型时填写。可选择候选模型，或手动输入模型 ID。",
-          "manual_help": "OpenAI 兼容直连必须填写模型 ID，页面不会查询第三方服务的模型列表。",
-          "blank_provider_help": "未选择聊天供应商时，运行消息会跟随触发会话，页面无法执行测试。填写模型 ID 仍会覆盖该供应商的模型。",
+          "label": "模型 ID",
+          "placeholder_astrbot": "留空使用供应商当前模型",
+          "placeholder_direct": "必填，例如 gpt-4o-mini",
+          "hint_astrbot": "可从候选中选择，也可直接输入。",
+          "hint_direct": "直连模式必填。",
+          "current": "供应商当前模型：{model}",
           "loading": "正在读取模型候选…",
-          "unavailable": "模型候选暂不可用，仍可手动输入自定义模型 ID。",
-          "provider_selected": "由聊天供应商决定（未指定自定义模型 ID）"
+          "unavailable": "无法读取模型候选，可直接输入模型 ID。"
         },
-        "save": "保存配置",
-        "saved": "配置已保存。",
-        "saving": "正在保存…"
-      },
-      "runtime": {
-        "repeat_on": "智能打断：已启用（命中打断时）",
-        "repeat_off": "智能打断：未启用",
-        "mute_on": "智能禁言提示：已启用（禁言成功时）",
-        "mute_off": "智能禁言提示：未启用"
+        "save": "保存",
+        "saving": "正在保存…",
+        "saved": "已保存。",
+        "dirty": "有未保存的更改",
+        "reset": "撤销更改",
+        "timeout": "超时 {seconds} 秒",
+        "not_loaded": "配置尚未加载，无法保存。",
+        "direct_incomplete": "直连模式需要填写 API Base URL、API Key 和模型 ID。"
       },
       "tests": {
-        "repeat": {
-          "kicker": "固定模拟复读内容",
-          "title": "智能打断 LLM调用测试",
-          "description": "以固定模拟复读内容执行已保存的智能打断 LLM调用。结果只返回当前页面，不发送群消息，也不修改复读状态。",
-          "action": "测试智能打断 LLM调用"
+        "description": "用固定的模拟输入调用已保存的供应商。结果只显示在本页，不会发到群里，也不会禁言或改变复读状态。",
+        "unsaved": "供应商设置有未保存的更改，测试仍使用已保存的配置。",
+        "input_label": "模拟输入",
+        "interrupt": {
+          "title": "智能打断",
+          "input": "群友连续发送「今晚吃什么」"
         },
         "mute": {
-          "kicker": "固定模拟禁言信息",
-          "title": "智能禁言提示 LLM调用测试",
-          "description": "以“测试用户 / 60 秒”为固定输入执行已保存的智能禁言提示 LLM调用。结果只返回当前页面，不执行禁言、不发送群消息，也不修改复读状态。",
-          "action": "测试智能禁言 LLM调用"
+          "title": "智能禁言提示",
+          "input": "「测试群友」被禁言 60 秒"
         },
-        "running": "正在执行LLM调用测试…",
-        "result": "{provider} · {model} · {latency} ms\n{text}",
-        "failed": "测试失败：{message}"
+        "proxy_mute": {
+          "title": "智能顶替禁言提示",
+          "input": "「测试群管」免于禁言，「测试群友」顶替禁言 60 秒"
+        },
+        "run": "生成",
+        "rerun": "重新生成",
+        "running": "生成中…",
+        "empty": "点击「生成」预览群聊中的效果。",
+        "failed": "生成失败：{message}",
+        "bot": "机器人",
+        "latency": "{latency} ms"
       },
       "history": {
-        "kicker": "展开记录查看输入与调用结果",
-        "title": "调用记录",
+        "description": "点击一条记录查看完整的请求与生成结果。记录保留 7 天。",
         "windows": {
-          "label": "调用记录时间范围",
-          "24h": "24H",
-          "2d": "2天",
-          "3d": "3天",
-          "7d": "7天"
+          "label": "时间范围",
+          "24h": "24 小时",
+          "2d": "2 天",
+          "3d": "3 天",
+          "7d": "7 天"
         },
-        "filter": {
+        "kind": {
           "label": "类型",
-          "all": "全部",
-          "repeat": "智能打断",
-          "mute": "智能禁言"
+          "all": "全部类型",
+          "interrupt": "智能打断",
+          "mute": "智能禁言提示",
+          "proxy_mute": "智能顶替禁言提示"
         },
+        "refresh": "刷新",
+        "clear": "清空记录",
+        "clear_confirm": "清空全部调用记录？会删除所有时间范围和类型的记录，且无法撤销。",
+        "clearing": "正在清空…",
+        "cleared": "已清空 {count} 条记录。",
+        "loading": "正在读取…",
+        "unavailable": "调用记录存储不可用。",
+        "empty": "这段时间内没有调用记录。",
+        "range": "{start} 至 {end}（{timezone}）",
         "summary": {
           "total": "总计",
-          "repeat": "打断",
-          "mute": "禁言",
           "success": "成功",
-          "fallback": "后备",
+          "fallback": "已回退",
           "failed": "失败"
         },
-        "table": {
+        "columns": {
           "time": "时间",
+          "kind": "类型",
           "source": "来源",
-          "action": "动作",
           "outcome": "结果",
-          "provider": "供应商 / 模型",
-          "context": "群ID",
+          "provider": "供应商与模型",
+          "group": "群号",
           "latency": "耗时"
         },
         "source": {
-          "runtime": "运行时",
-          "manual_test": "手动LLM调用测试"
-        },
-        "action": {
-          "repeat": "智能打断",
-          "mute": "智能禁言"
+          "runtime": "群聊",
+          "manual_test": "控制台测试"
         },
         "outcome": {
           "success": "成功",
-          "fallback": "后备",
+          "fallback": "已回退",
           "failed": "失败"
         },
-        "range": "{start} — {end}（{timezone}）",
-        "loading": "正在读取调用记录…",
-        "unavailable": "调用记录存储不可用。",
-        "empty": "所选时间范围内暂无调用记录。",
+        "failure": {
+          "provider_resolution_failed": "供应商不可用",
+          "request_failed": "请求失败",
+          "invalid_response": "回复无效",
+          "timeout": "超时"
+        },
+        "provider": {
+          "openai_compatible": "OpenAI 兼容直连",
+          "default_model": "默认模型"
+        },
+        "detail": {
+          "toggle": "展开或收起详情",
+          "message_text": "复读内容",
+          "prompt": "请求内容",
+          "completion": "生成结果",
+          "mute_duration": "禁言时长",
+          "repeat_user_count": "复读人数",
+          "seconds": "{value} 秒",
+          "people": "{value} 人"
+        },
         "pagination": {
-          "label": "调用记录分页",
+          "label": "分页",
           "previous": "上一页",
           "next": "下一页",
           "page": "第 {page} / {total} 页"
         },
-        "clear": {
-          "action": "清理调用记录",
-          "confirm": "清理全部调用记录？此操作无法撤销。",
-          "clearing": "正在清理记录…",
-          "success": "已清理 {count} 条记录。"
-        },
-        "detail": {
-          "toggle": "展开或收起记录详情",
-          "message_text": "复读内容",
-          "prompt": "LLM 请求",
-          "completion": "LLM 回复",
-          "mute_duration": "禁言时长",
-          "repeat_user_count": "复读人数"
-        },
-
-
-        "privacy": "调用记录可包含复读内容、LLM请求和调用结果，可在此页展开查看；超过七天的数据由后台定期清理。",
-        "group": "群 {group}",
-        "duration": "禁言 {duration} 秒",
-        "not_available": "—"
+        "privacy": "记录包含群聊内容，能打开本页的人都能看到。"
       },
       "common": {
-        "loading": "正在加载…",
-        "provider_unavailable": "聊天供应商列表暂不可用。",
-        "configuration_not_loaded": "请先成功加载已保存的配置，再进行保存。",
-        "unknown_error": "操作失败，请稍后重试。"
+        "none": "—",
+        "error": "操作失败，请重试。",
+        "bridge_missing": "无法连接 AstrBot，请刷新页面。"
       }
     }
   }

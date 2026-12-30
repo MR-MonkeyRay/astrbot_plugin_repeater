@@ -16,7 +16,7 @@ from tempfile import NamedTemporaryFile
 from typing import Callable, Literal
 
 
-HistoryKind = Literal["repeat", "mute"]
+HistoryKind = Literal["interrupt", "mute", "proxy_mute"]
 HistorySource = Literal["runtime", "manual_test"]
 HistoryOutcome = Literal["success", "fallback", "failed"]
 HistoryWindow = Literal["day", "24h", "2d", "3d", "7d"]
@@ -97,7 +97,8 @@ class HistoryPage:
 class IntelligentHistoryStore:
     """Persist short-lived intelligent action history in daily JSON Lines files."""
 
-    _VALID_KINDS = frozenset(("repeat", "mute"))
+    _VALID_KINDS = frozenset(("interrupt", "mute", "proxy_mute"))
+    _LEGACY_KINDS = {"repeat": "interrupt"}
     _VALID_SOURCES = frozenset(("runtime", "manual_test"))
     _VALID_OUTCOMES = frozenset(("success", "fallback", "failed"))
     _VALID_WINDOWS = frozenset(("day", "24h", "2d", "3d", "7d"))
@@ -377,8 +378,9 @@ class IntelligentHistoryStore:
     ) -> tuple[dict[str, int], list[IntelligentActionRecord]]:
         summary = {
             "total": 0,
-            "repeat": 0,
+            "interrupt": 0,
             "mute": 0,
+            "proxy_mute": 0,
             "success": 0,
             "fallback": 0,
             "failed": 0,
@@ -461,13 +463,14 @@ class IntelligentHistoryStore:
         except OSError as exc:
             raise HistoryStorageError(f"unable to read {path.name}") from exc
 
-    @staticmethod
-    def _record_from_dict(payload: object) -> IntelligentActionRecord:
+    @classmethod
+    def _record_from_dict(cls, payload: object) -> IntelligentActionRecord:
         if not isinstance(payload, dict):
             raise ValueError("history record must be a JSON object")
+        kind = payload["kind"]
         return IntelligentActionRecord(
             occurred_at_ms=payload["occurred_at_ms"],
-            kind=payload["kind"],
+            kind=cls._LEGACY_KINDS.get(kind, kind),
             source=payload["source"],
             outcome=payload["outcome"],
             provider_id=payload.get("provider_id"),

@@ -8,15 +8,15 @@ from urllib.parse import urlsplit
 
 
 DEFAULT_INTERRUPT_TEXT = "打断！"
-DEFAULT_INTERRUPT_MUTE_TEXT = "用户{user}因命中打断复读禁言策略而被禁言{time}s"
-DEFAULT_INTERRUPT_MUTE_PROXY_TEXT = (
-    "群管 {admin} 免于打断复读禁言，由下一位发言的 {user} 代为受罚 {time}s"
+DEFAULT_MUTE_TEXT = "{user} 触发打断禁言，禁言 {time} 秒"
+DEFAULT_PROXY_MUTE_TEXT = (
+    "群管 {admin} 免于打断禁言，由下一位发言的 {user} 代为禁言 {time} 秒"
 )
 DEFAULT_INTELLIGENT_INTERRUPT_PROMPT = (
     "你是友善、机智的群聊复读打断助手。根据用户反复发送的内容，只生成一条简短、有趣、适合群聊的打断语。"
     "可以复读、打乱顺序或合理开玩笑；不得辱骂、歧视、威胁、露骨或攻击个人。不要解释、不要加引号、不要输出前缀。"
 )
-DEFAULT_INTELLIGENT_INTERRUPT_MUTE_PROMPT = (
+DEFAULT_INTELLIGENT_MUTE_PROMPT = (
     "你是友善、机智的群聊禁言通知助手。根据提供的被禁言用户和禁言时长，只生成一条简短、有趣、适合群聊的禁言提示。"
     "不得辱骂、歧视、威胁、露骨或攻击个人。必须保留用户名称和禁言时长；不要解释、不要加引号、不要输出前缀。"
 )
@@ -28,10 +28,10 @@ DEFAULT_INTELLIGENT_PROXY_MUTE_PROMPT = (
     "必须同时提到替罪羊名称、群管名称和禁言时长；不要解释、不要加引号、不要输出前缀。"
 )
 
-INTELLIGENT_INTERRUPT_PROVIDER_MODE_ASTRBOT = "astrbot"
-INTELLIGENT_INTERRUPT_PROVIDER_MODE_OPENAI_COMPATIBLE = "openai_compatible"
-INTELLIGENT_INTERRUPT_MANUAL_API_BASE_MAX_LENGTH = 256
-INTELLIGENT_INTERRUPT_MANUAL_API_KEY_MAX_LENGTH = 512
+LLM_MODE_ASTRBOT = "astrbot"
+LLM_MODE_OPENAI_COMPATIBLE = "openai_compatible"
+LLM_API_BASE_MAX_LENGTH = 256
+LLM_API_KEY_MAX_LENGTH = 512
 
 DEFAULT_REPEAT_COOLDOWN_SECONDS = 1800
 MIN_REPEAT_COOLDOWN_SECONDS = 60
@@ -43,7 +43,7 @@ MAX_LLM_TIMEOUT_SECONDS = 120
 CONFIG_SECTION_REPEAT = "repeat"
 CONFIG_SECTION_INTERRUPT = "interrupt"
 CONFIG_SECTION_MUTE = "mute"
-CONFIG_SECTION_INTELLIGENT_PROVIDER = "intelligent_provider"
+CONFIG_SECTION_LLM_PROVIDER = "intelligent_provider"
 CONFIG_SECTION_INTELLIGENT_INTERRUPT = "intelligent_interrupt"
 CONFIG_SECTION_INTELLIGENT_MUTE = "intelligent_mute"
 
@@ -54,8 +54,8 @@ class RepeaterSettings:
 
     config: dict[str, Any]
 
-    # 基础复读
-    default_enabled: bool
+    # 自动复读
+    repeat_default_enabled: bool
     repeat_disabled_group_ids: set[str]
     repeat_threshold: int
     repeat_probability: float
@@ -67,33 +67,33 @@ class RepeaterSettings:
     interrupt_probability: float
     interrupt_texts: tuple[str, ...]
 
-    # 打断复读禁言
-    interrupt_mute_enabled: bool
-    interrupt_mute_disabled_group_ids: set[str]
-    interrupt_mute_probability: float
-    interrupt_mute_duration_min: int
-    interrupt_mute_duration_max: int
-    interrupt_mute_texts: tuple[str, ...]
+    # 打断禁言（含顶替禁言）
+    mute_enabled: bool
+    mute_disabled_group_ids: set[str]
+    mute_probability: float
+    mute_duration_min: int
+    mute_duration_max: int
+    mute_texts: tuple[str, ...]
 
-    # LLM供应商共用
-    intelligent_interrupt_provider_mode: str
-    intelligent_interrupt_provider_id: str
-    intelligent_interrupt_manual_api_base: str
-    intelligent_interrupt_manual_api_key: str
-    intelligent_interrupt_model: str
+    # LLM 供应商（智能打断与智能禁言提示共用）
+    llm_mode: str
+    llm_provider_id: str
+    llm_api_base: str
+    llm_api_key: str
+    llm_model: str
 
     # 智能打断
     intelligent_interrupt_enabled: bool
     intelligent_interrupt_prompt: str
 
     # 智能禁言提示
-    intelligent_interrupt_mute_enabled: bool
-    intelligent_interrupt_mute_prompt: str
+    intelligent_mute_enabled: bool
+    intelligent_mute_prompt: str
 
     # 有默认值的字段放在末尾，便于直接构造设置对象
     repeat_cooldown_seconds: int = DEFAULT_REPEAT_COOLDOWN_SECONDS
-    intelligent_timeout_seconds: int = DEFAULT_LLM_TIMEOUT_SECONDS
-    interrupt_mute_proxy_texts: tuple[str, ...] = (DEFAULT_INTERRUPT_MUTE_PROXY_TEXT,)
+    llm_timeout_seconds: int = DEFAULT_LLM_TIMEOUT_SECONDS
+    mute_proxy_texts: tuple[str, ...] = (DEFAULT_PROXY_MUTE_TEXT,)
     intelligent_proxy_mute_prompt: str = DEFAULT_INTELLIGENT_PROXY_MUTE_PROMPT
 
     async def save_config(self) -> None:
@@ -116,7 +116,7 @@ class RepeaterSettings:
             self.interrupt_disabled_group_ids,
         )
         mute_config["disabled_group_ids"] = sorted(
-            self.interrupt_mute_disabled_group_ids,
+            self.mute_disabled_group_ids,
         )
         await persist_config(
             self.config,
@@ -187,7 +187,7 @@ def build_settings(config: dict[str, Any], logger: Any) -> RepeaterSettings:
     mute_config = _config_section(config, CONFIG_SECTION_MUTE, logger)
     intelligent_provider_config = _config_section(
         config,
-        CONFIG_SECTION_INTELLIGENT_PROVIDER,
+        CONFIG_SECTION_LLM_PROVIDER,
         logger,
     )
     intelligent_interrupt_config = _config_section(
@@ -201,8 +201,8 @@ def build_settings(config: dict[str, Any], logger: Any) -> RepeaterSettings:
         logger,
     )
 
-    # 基础复读
-    default_enabled = _validated_bool(
+    # 自动复读
+    repeat_default_enabled = _validated_bool(
         repeat_config.get("default_enabled", True),
         "repeat.default_enabled",
         True,
@@ -268,18 +268,18 @@ def build_settings(config: dict[str, Any], logger: Any) -> RepeaterSettings:
     )
 
     # 打断后禁言
-    interrupt_mute_enabled = _validated_bool(
+    mute_enabled = _validated_bool(
         mute_config.get("enabled", False),
         "mute.enabled",
         False,
         logger,
     )
-    interrupt_mute_disabled_group_ids = _load_group_ids(
+    mute_disabled_group_ids = _load_group_ids(
         mute_config.get("disabled_group_ids", []),
         "mute.disabled_group_ids",
         logger,
     )
-    interrupt_mute_probability = _validated_probability(
+    mute_probability = _validated_probability(
         mute_config.get("probability", 0.05),
         "mute.probability",
         0.05,
@@ -302,48 +302,46 @@ def build_settings(config: dict[str, Any], logger: Any) -> RepeaterSettings:
             "[repeater] mute.duration_max 小于 mute.duration_min，使用下限值",
         )
         duration_max = duration_min
-    interrupt_mute_texts = _validated_texts(
-        mute_config.get("texts", (DEFAULT_INTERRUPT_MUTE_TEXT,)),
-        DEFAULT_INTERRUPT_MUTE_TEXT,
+    mute_texts = _validated_texts(
+        mute_config.get("texts", (DEFAULT_MUTE_TEXT,)),
+        DEFAULT_MUTE_TEXT,
         "[repeater] mute.texts 非法或为空，回退为默认禁言文本",
         logger,
     )
-    interrupt_mute_proxy_texts = _validated_texts(
-        mute_config.get("proxy_texts", (DEFAULT_INTERRUPT_MUTE_PROXY_TEXT,)),
-        DEFAULT_INTERRUPT_MUTE_PROXY_TEXT,
+    mute_proxy_texts = _validated_texts(
+        mute_config.get("proxy_texts", (DEFAULT_PROXY_MUTE_TEXT,)),
+        DEFAULT_PROXY_MUTE_TEXT,
         "[repeater] mute.proxy_texts 非法或为空，回退为默认顶替禁言文本",
         logger,
     )
 
-    # LLM供应商
-    intelligent_interrupt_provider_mode = (
-        _validated_intelligent_interrupt_provider_mode(
-            intelligent_provider_config.get(
-                "mode",
-                INTELLIGENT_INTERRUPT_PROVIDER_MODE_ASTRBOT,
-            ),
-            logger,
-        )
+    # LLM 供应商
+    llm_mode = _validated_llm_mode(
+        intelligent_provider_config.get(
+            "mode",
+            LLM_MODE_ASTRBOT,
+        ),
+        logger,
     )
-    intelligent_interrupt_provider_id = _validated_optional_text(
+    llm_provider_id = _validated_optional_text(
         intelligent_provider_config.get("provider_id", ""),
         "intelligent_provider.provider_id",
         logger,
     )
-    intelligent_interrupt_manual_api_base = _validated_manual_api_base(
+    llm_api_base = _validated_llm_api_base(
         intelligent_provider_config.get("manual_api_base", ""),
         logger,
     )
-    intelligent_interrupt_manual_api_key = _validated_manual_api_key(
+    llm_api_key = _validated_llm_api_key(
         intelligent_provider_config.get("manual_api_key", ""),
         logger,
     )
-    intelligent_interrupt_model = _validated_optional_text(
+    llm_model = _validated_optional_text(
         intelligent_provider_config.get("model", ""),
         "intelligent_provider.model",
         logger,
     )
-    intelligent_timeout_seconds = _validated_bounded_integer(
+    llm_timeout_seconds = _validated_bounded_integer(
         intelligent_provider_config.get(
             "timeout_seconds",
             DEFAULT_LLM_TIMEOUT_SECONDS,
@@ -374,19 +372,19 @@ def build_settings(config: dict[str, Any], logger: Any) -> RepeaterSettings:
     )
 
     # 智能禁言提示
-    intelligent_interrupt_mute_enabled = _validated_bool(
+    intelligent_mute_enabled = _validated_bool(
         intelligent_mute_config.get("enabled", False),
         "intelligent_mute.enabled",
         False,
         logger,
     )
-    intelligent_interrupt_mute_prompt = _validated_required_text(
+    intelligent_mute_prompt = _validated_required_text(
         intelligent_mute_config.get(
             "prompt",
-            DEFAULT_INTELLIGENT_INTERRUPT_MUTE_PROMPT,
+            DEFAULT_INTELLIGENT_MUTE_PROMPT,
         ),
         "intelligent_mute.prompt",
-        DEFAULT_INTELLIGENT_INTERRUPT_MUTE_PROMPT,
+        DEFAULT_INTELLIGENT_MUTE_PROMPT,
         logger,
         "智能禁言",
     )
@@ -403,7 +401,7 @@ def build_settings(config: dict[str, Any], logger: Any) -> RepeaterSettings:
 
     return RepeaterSettings(
         config=config,
-        default_enabled=default_enabled,
+        repeat_default_enabled=repeat_default_enabled,
         repeat_disabled_group_ids=repeat_disabled_group_ids,
         repeat_threshold=repeat_threshold,
         repeat_probability=probability,
@@ -412,42 +410,42 @@ def build_settings(config: dict[str, Any], logger: Any) -> RepeaterSettings:
         interrupt_threshold=interrupt_threshold,
         interrupt_probability=interrupt_probability,
         interrupt_texts=interrupt_texts,
-        interrupt_mute_enabled=interrupt_mute_enabled,
-        interrupt_mute_disabled_group_ids=interrupt_mute_disabled_group_ids,
-        interrupt_mute_probability=interrupt_mute_probability,
-        interrupt_mute_duration_min=duration_min,
-        interrupt_mute_duration_max=duration_max,
-        interrupt_mute_texts=interrupt_mute_texts,
-        intelligent_interrupt_provider_mode=intelligent_interrupt_provider_mode,
-        intelligent_interrupt_provider_id=intelligent_interrupt_provider_id,
-        intelligent_interrupt_manual_api_base=intelligent_interrupt_manual_api_base,
-        intelligent_interrupt_manual_api_key=intelligent_interrupt_manual_api_key,
-        intelligent_interrupt_model=intelligent_interrupt_model,
+        mute_enabled=mute_enabled,
+        mute_disabled_group_ids=mute_disabled_group_ids,
+        mute_probability=mute_probability,
+        mute_duration_min=duration_min,
+        mute_duration_max=duration_max,
+        mute_texts=mute_texts,
+        llm_mode=llm_mode,
+        llm_provider_id=llm_provider_id,
+        llm_api_base=llm_api_base,
+        llm_api_key=llm_api_key,
+        llm_model=llm_model,
         intelligent_interrupt_enabled=intelligent_interrupt_enabled,
         intelligent_interrupt_prompt=intelligent_interrupt_prompt,
-        intelligent_interrupt_mute_enabled=intelligent_interrupt_mute_enabled,
-        intelligent_interrupt_mute_prompt=intelligent_interrupt_mute_prompt,
+        intelligent_mute_enabled=intelligent_mute_enabled,
+        intelligent_mute_prompt=intelligent_mute_prompt,
         repeat_cooldown_seconds=repeat_cooldown_seconds,
-        intelligent_timeout_seconds=intelligent_timeout_seconds,
-        interrupt_mute_proxy_texts=interrupt_mute_proxy_texts,
+        llm_timeout_seconds=llm_timeout_seconds,
+        mute_proxy_texts=mute_proxy_texts,
         intelligent_proxy_mute_prompt=intelligent_proxy_mute_prompt,
     )
 
 
-def normalize_intelligent_interrupt_provider_mode(value: Any) -> str:
-    """将LLM供应商模式规范化为受支持的值。"""
+def normalize_llm_mode(value: Any) -> str:
+    """将 LLM 接入方式规范化为受支持的值。"""
     if isinstance(value, str):
         mode = value.strip()
         if mode in {
-            INTELLIGENT_INTERRUPT_PROVIDER_MODE_ASTRBOT,
-            INTELLIGENT_INTERRUPT_PROVIDER_MODE_OPENAI_COMPATIBLE,
+            LLM_MODE_ASTRBOT,
+            LLM_MODE_OPENAI_COMPATIBLE,
         }:
             return mode
-    return INTELLIGENT_INTERRUPT_PROVIDER_MODE_ASTRBOT
+    return LLM_MODE_ASTRBOT
 
 
-def normalize_intelligent_interrupt_manual_api_base(value: Any) -> str | None:
-    """规范化 OpenAI-compatible Base URL；非法输入返回 ``None``。"""
+def normalize_llm_api_base(value: Any) -> str | None:
+    """规范化 OpenAI 兼容直连的 API Base URL；非法输入返回 ``None``。"""
     if not isinstance(value, str):
         return None
 
@@ -455,7 +453,7 @@ def normalize_intelligent_interrupt_manual_api_base(value: Any) -> str | None:
     if not api_base:
         return ""
     if (
-        len(api_base) > INTELLIGENT_INTERRUPT_MANUAL_API_BASE_MAX_LENGTH
+        len(api_base) > LLM_API_BASE_MAX_LENGTH
         or any(character.isspace() for character in api_base)
         or "?" in api_base
         or "#" in api_base
@@ -479,45 +477,43 @@ def normalize_intelligent_interrupt_manual_api_base(value: Any) -> str | None:
     return api_base.rstrip("/")
 
 
-def normalize_intelligent_interrupt_manual_api_key(value: Any) -> str | None:
-    """规范化手动供应商 API Key；非法输入返回 ``None``。"""
+def normalize_llm_api_key(value: Any) -> str | None:
+    """规范化 OpenAI 兼容直连的 API Key；非法输入返回 ``None``。"""
     if not isinstance(value, str):
         return None
 
     api_key = value.strip()
-    if len(api_key) > INTELLIGENT_INTERRUPT_MANUAL_API_KEY_MAX_LENGTH:
+    if len(api_key) > LLM_API_KEY_MAX_LENGTH:
         return None
     return api_key
 
 
-def _validated_intelligent_interrupt_provider_mode(value: Any, logger: Any) -> str:
-    mode = normalize_intelligent_interrupt_provider_mode(value)
+def _validated_llm_mode(value: Any, logger: Any) -> str:
+    mode = normalize_llm_mode(value)
     if isinstance(value, str) and value.strip() == mode:
         return mode
     logger.warning(
-        "[repeater] intelligent_interrupt_provider_mode is invalid; using astrbot",
+        f"[repeater] intelligent_provider.mode 非法({value})，回退为 astrbot",
     )
     return mode
 
 
-def _validated_manual_api_base(value: Any, logger: Any) -> str:
-    api_base = normalize_intelligent_interrupt_manual_api_base(value)
+def _validated_llm_api_base(value: Any, logger: Any) -> str:
+    api_base = normalize_llm_api_base(value)
     if api_base is not None:
         return api_base
     logger.warning(
-        "[repeater] intelligent_interrupt_manual_api_base is invalid; "
-        "treating as unconfigured",
+        "[repeater] intelligent_provider.manual_api_base 非法，视为未配置",
     )
     return ""
 
 
-def _validated_manual_api_key(value: Any, logger: Any) -> str:
-    api_key = normalize_intelligent_interrupt_manual_api_key(value)
+def _validated_llm_api_key(value: Any, logger: Any) -> str:
+    api_key = normalize_llm_api_key(value)
     if api_key is not None:
         return api_key
     logger.warning(
-        "[repeater] intelligent_interrupt_manual_api_key is invalid; "
-        "treating as unconfigured",
+        "[repeater] intelligent_provider.manual_api_key 非法，视为未配置",
     )
     return ""
 

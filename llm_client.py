@@ -14,17 +14,17 @@ from astrbot.api import logger
 
 if __package__:
     from .repeater_config import (
-        INTELLIGENT_INTERRUPT_PROVIDER_MODE_OPENAI_COMPATIBLE,
+        LLM_MODE_OPENAI_COMPATIBLE,
         RepeaterSettings,
     )
 else:
     from repeater_config import (
-        INTELLIGENT_INTERRUPT_PROVIDER_MODE_OPENAI_COMPATIBLE,
+        LLM_MODE_OPENAI_COMPATIBLE,
         RepeaterSettings,
     )
 
 
-MANUAL_OPENAI_COMPATIBLE_PROVIDER_ID = "manual-openai-compatible"
+OPENAI_COMPATIBLE_PROVIDER_ID = "openai-compatible"
 MAX_PROMPT_MESSAGE_LENGTH = 200
 """写入提示词的被复读内容最大字符数。"""
 MAX_PROMPT_NAME_LENGTH = 32
@@ -121,15 +121,12 @@ class IntelligentTextClient:
     ) -> IntelligentGenerationResult:
         """Generate one completion within the configured timeout."""
         started_at = time.perf_counter_ns()
-        requested_model = settings.intelligent_interrupt_model.strip()
-        manual = (
-            settings.intelligent_interrupt_provider_mode
-            == INTELLIGENT_INTERRUPT_PROVIDER_MODE_OPENAI_COMPATIBLE
-        )
+        requested_model = settings.llm_model.strip()
+        direct = settings.llm_mode == LLM_MODE_OPENAI_COMPATIBLE
         try:
-            async with asyncio.timeout(settings.intelligent_timeout_seconds):
-                if manual:
-                    provider_id, code, completion = await self._generate_manual(
+            async with asyncio.timeout(settings.llm_timeout_seconds):
+                if direct:
+                    provider_id, code, completion = await self._generate_direct(
                         prompt=prompt,
                         system_prompt=system_prompt,
                         settings=settings,
@@ -148,12 +145,12 @@ class IntelligentTextClient:
         except TimeoutError:
             logger.warning(
                 f"[repeater] {feature_name} generation timed out after "
-                f"{settings.intelligent_timeout_seconds}s",
+                f"{settings.llm_timeout_seconds}s",
             )
             provider_id = (
-                MANUAL_OPENAI_COMPATIBLE_PROVIDER_ID
-                if manual
-                else settings.intelligent_interrupt_provider_id.strip() or None
+                OPENAI_COMPATIBLE_PROVIDER_ID
+                if direct
+                else settings.llm_provider_id.strip() or None
             )
             code, completion = "timeout", None
         if completion is not None:
@@ -166,7 +163,7 @@ class IntelligentTextClient:
             result_code=code,
         )
 
-    async def _generate_manual(
+    async def _generate_direct(
         self,
         *,
         prompt: str,
@@ -175,32 +172,31 @@ class IntelligentTextClient:
         model: str,
         feature_name: str,
     ) -> tuple[str | None, GenerationResultCode, str | None]:
-        provider_id = MANUAL_OPENAI_COMPATIBLE_PROVIDER_ID
-        api_base = settings.intelligent_interrupt_manual_api_base
-        api_key = settings.intelligent_interrupt_manual_api_key
+        provider_id = OPENAI_COMPATIBLE_PROVIDER_ID
+        api_base = settings.llm_api_base
+        api_key = settings.llm_api_key
         if not (api_base and api_key and model):
             return provider_id, "provider_resolution_failed", None
         try:
-            completion = await self._request_manual_openai_compatible_completion(
+            completion = await self._request_openai_compatible_completion(
                 api_base=api_base,
                 api_key=api_key,
                 model=model,
                 system_prompt=system_prompt,
                 prompt=prompt,
-                timeout=settings.intelligent_timeout_seconds,
+                timeout=settings.llm_timeout_seconds,
             )
         except Exception as exc:
             if _is_timeout(exc):
                 return provider_id, "timeout", None
             logger.warning(
-                f"[repeater] {feature_name} manual OpenAI-compatible "
+                f"[repeater] {feature_name} OpenAI-compatible "
                 f"request failed ({type(exc).__name__})",
             )
             return provider_id, "request_failed", None
         if completion is None:
             logger.warning(
-                f"[repeater] {feature_name} manual OpenAI-compatible "
-                "response was invalid",
+                f"[repeater] {feature_name} OpenAI-compatible response was invalid",
             )
             return provider_id, "invalid_response", None
         return provider_id, "success", completion
@@ -215,7 +211,7 @@ class IntelligentTextClient:
         unified_msg_origin: str | None,
         feature_name: str,
     ) -> tuple[str | None, GenerationResultCode, str | None]:
-        chat_provider_id = settings.intelligent_interrupt_provider_id.strip()
+        chat_provider_id = settings.llm_provider_id.strip()
         if not chat_provider_id:
             if not unified_msg_origin:
                 return None, "provider_resolution_failed", None
@@ -263,7 +259,7 @@ class IntelligentTextClient:
             return chat_provider_id, "invalid_response", None
         return chat_provider_id, "success", completion
 
-    async def _request_manual_openai_compatible_completion(
+    async def _request_openai_compatible_completion(
         self,
         *,
         api_base: str,
@@ -305,7 +301,7 @@ class IntelligentTextClient:
                 return None
             if api_key in completion:
                 logger.warning(
-                    "[repeater] manual OpenAI-compatible response contained API key",
+                    "[repeater] OpenAI-compatible response contained API key",
                 )
                 return None
             return completion
@@ -319,10 +315,10 @@ class IntelligentTextClient:
                 if request_error is None:
                     raise
                 logger.warning(
-                    "[repeater] manual OpenAI-compatible client close cancelled",
+                    "[repeater] OpenAI-compatible client close cancelled",
                 )
             except Exception as exc:
                 logger.warning(
-                    "[repeater] manual OpenAI-compatible client close failed ("
+                    "[repeater] OpenAI-compatible client close failed ("
                     f"{type(exc).__name__})",
                 )

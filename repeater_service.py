@@ -30,7 +30,7 @@ class GroupRepeaterState:
     """一个群的复读状态。
 
     Attributes:
-        enabled_override: 普通复读的群级覆盖值；None 时使用全局默认值。
+        enabled_override: 自动复读的群级覆盖值；None 时使用全局默认值。
         interrupt_enabled_override: 打断复读的群级覆盖值；None 时使用全局默认值。
         pending_fingerprints: 已持久化但尚未确认发送结果的消息指纹。
         cooldowns: 已成功复读或打断的指纹及其冷却到期时间（Unix 秒）。
@@ -181,7 +181,7 @@ class RepeatAttempt:
         sender_id: 触发复读或打断的用户 ID。
         repeat_user_count: 本次连续复读中已计入的不同用户数。
         response_text: 要发送的纯文本或消息摘要。
-        response_chain: 普通复读时要原样回发的消息链。
+        response_chain: 自动复读时要原样回发的消息链。
         interrupted: 该尝试是否为打断复读。
     """
 
@@ -295,7 +295,7 @@ class RepeaterStateService:
         group_id: str,
         state: GroupRepeaterState | None,
     ) -> bool:
-        """计算普通复读在指定群的有效开关。
+        """计算自动复读在指定群的有效开关。
 
         Args:
             group_id: 要检查的群 ID。
@@ -307,7 +307,7 @@ class RepeaterStateService:
         if group_id in self.settings.repeat_disabled_group_ids:
             return False
         if state is None or state.enabled_override is None:
-            return self.settings.default_enabled
+            return self.settings.repeat_default_enabled
         return state.enabled_override
 
     def is_interrupt_enabled(
@@ -330,8 +330,8 @@ class RepeaterStateService:
             return self.settings.interrupt_default_enabled
         return state.interrupt_enabled_override
 
-    def is_interrupt_mute_enabled(self, group_id: str) -> bool:
-        """计算打断复读禁言在指定群的有效开关。
+    def is_mute_enabled(self, group_id: str) -> bool:
+        """计算打断禁言在指定群的有效开关。
 
         Args:
             group_id: 要检查的群 ID。
@@ -339,18 +339,18 @@ class RepeaterStateService:
         Returns:
             全局开关启用且群未被显式禁用时为 True。
         """
-        if not self.settings.interrupt_mute_enabled:
+        if not self.settings.mute_enabled:
             return False
-        return group_id not in self.settings.interrupt_mute_disabled_group_ids
+        return group_id not in self.settings.mute_disabled_group_ids
 
     async def repeat_enabled_for(self, group_key: str) -> bool:
-        """在群锁保护下读取普通复读的有效开关。
+        """在群锁保护下读取自动复读的有效开关。
 
         Args:
             group_key: 要检查的群状态键。
 
         Returns:
-            普通复读当前是否有效。
+            自动复读当前是否有效。
         """
         return await self._enabled_for(group_key, interrupt=False)
 
@@ -384,7 +384,7 @@ class RepeaterStateService:
             )
 
     async def set_repeat_enabled(self, group_key: str, enabled: bool) -> bool:
-        """原子修改普通复读开关并持久化变更。
+        """原子修改自动复读开关并持久化变更。
 
         Args:
             group_key: 要修改的群状态键。
@@ -697,7 +697,7 @@ class RepeaterStateService:
 
         Args:
             group_key: 要检查的群状态键。
-            interrupt: 为 True 时读取打断复读开关，否则读取普通复读开关。
+            interrupt: 为 True 时读取打断复读开关，否则读取自动复读开关。
 
         Returns:
             所请求功能在当前群是否有效。
@@ -723,7 +723,7 @@ class RepeaterStateService:
         group_key: str,
         state: GroupRepeaterState | None,
     ) -> bool:
-        """返回普通复读或打断复读是否至少有一个对该群有效。"""
+        """返回自动复读或打断复读是否至少有一个对该群有效。"""
         return self.is_repeat_enabled(
             group_key,
             state,

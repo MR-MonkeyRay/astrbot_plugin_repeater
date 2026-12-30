@@ -20,13 +20,14 @@ from astrbot.core.star.star_handler import star_handlers_registry
 from astrbot.api.message_components import Face, Image, Plain
 from astrbot.api.provider import LLMResponse
 
-from llm_client import build_interrupt_prompt
-from main import MANUAL_OPENAI_COMPATIBLE_PROVIDER_ID, PERMISSION_ERROR, RepeaterPlugin
+from llm_client import build_interrupt_prompt, build_proxy_mute_prompt
+from web_console import TEST_ADMIN_NAME, TEST_INTERRUPT_MESSAGE, TEST_USER_NAME
+from main import OPENAI_COMPATIBLE_PROVIDER_ID, PERMISSION_ERROR, RepeaterPlugin
 from repeater_config import (
     DEFAULT_INTELLIGENT_PROXY_MUTE_PROMPT,
-    DEFAULT_INTERRUPT_MUTE_TEXT,
+    DEFAULT_MUTE_TEXT,
     DEFAULT_INTERRUPT_TEXT,
-    DEFAULT_INTELLIGENT_INTERRUPT_MUTE_PROMPT,
+    DEFAULT_INTELLIGENT_MUTE_PROMPT,
     DEFAULT_INTELLIGENT_INTERRUPT_PROMPT,
     RepeaterSettings,
     build_settings,
@@ -152,15 +153,16 @@ class ConfigSchemaTest(unittest.TestCase):
         provider = schema["intelligent_provider"]["items"]
         repeat = schema["repeat"]["items"]
         interrupt = schema["interrupt"]["items"]
-        self.assertEqual(repeat["threshold"]["description"], "最小复读触发人数")
-        self.assertIn("普通复读判定", repeat["threshold"]["hint"])
-        self.assertEqual(interrupt["threshold"]["description"], "最小打断触发人数")
-        self.assertIn("打断判定", interrupt["threshold"]["hint"])
-        self.assertIn("最小打断触发人数", interrupt["probability"]["hint"])
-        self.assertIn(
-            DEFAULT_INTERRUPT_MUTE_TEXT,
-            schema["mute"]["items"]["texts"]["hint"],
-        )
+        self.assertEqual(repeat["threshold"]["description"], "触发人数")
+        self.assertEqual(interrupt["threshold"]["description"], "触发人数")
+        self.assertIn("先于自动复读判定", interrupt["probability"]["hint"])
+        mute = schema["mute"]["items"]
+        self.assertEqual(mute["texts"]["default"][0].count("{time}"), 1)
+        self.assertNotIn("condition", mute["enabled"])
+        for name, field in mute.items():
+            if name != "enabled":
+                with self.subTest(field=name):
+                    self.assertEqual(field["condition"], {"enabled": True})
         self.assertEqual(provider["mode"]["default"], "astrbot")
         self.assertEqual(
             provider["mode"]["options"],
@@ -171,31 +173,37 @@ class ConfigSchemaTest(unittest.TestCase):
             ["AstrBot 聊天供应商", "OpenAI 兼容直连"],
         )
         self.assertEqual(provider["provider_id"]["_special"], "select_provider")
-        self.assertIn("生产消息跟随触发会话", provider["provider_id"]["hint"])
-        self.assertIn(
-            "LLM调用测试必须先选择明确的聊天供应商", provider["provider_id"]["hint"]
-        )
+        self.assertEqual(provider["provider_id"]["condition"], {"mode": "astrbot"})
         self.assertEqual(provider["manual_api_base"]["default"], "")
-        self.assertIn(
-            "API Key 和自定义模型 ID",
-            provider["manual_api_base"]["hint"],
+        self.assertEqual(
+            provider["manual_api_base"]["condition"], {"mode": "openai_compatible"}
         )
         self.assertEqual(provider["manual_api_key"]["default"], "")
+        self.assertTrue(provider["manual_api_key"]["secret"])
+        self.assertEqual(
+            provider["manual_api_key"]["condition"], {"mode": "openai_compatible"}
+        )
+        self.assertNotIn("condition", provider["model"])
         self.assertEqual(provider["model"]["default"], "")
-        self.assertEqual(provider["model"]["description"], "自定义模型 ID")
-        self.assertIn("插件不覆盖聊天供应商的模型", provider["model"]["hint"])
 
         intelligent_interrupt = schema["intelligent_interrupt"]["items"]
         self.assertFalse(intelligent_interrupt["enabled"]["default"])
+        self.assertEqual(
+            intelligent_interrupt["prompt"]["condition"], {"enabled": True}
+        )
         self.assertEqual(
             intelligent_interrupt["prompt"]["default"],
             DEFAULT_INTELLIGENT_INTERRUPT_PROMPT,
         )
         intelligent_mute = schema["intelligent_mute"]["items"]
         self.assertFalse(intelligent_mute["enabled"]["default"])
+        self.assertEqual(intelligent_mute["prompt"]["condition"], {"enabled": True})
+        self.assertEqual(
+            intelligent_mute["proxy_prompt"]["condition"], {"enabled": True}
+        )
         self.assertEqual(
             intelligent_mute["prompt"]["default"],
-            DEFAULT_INTELLIGENT_INTERRUPT_MUTE_PROMPT,
+            DEFAULT_INTELLIGENT_MUTE_PROMPT,
         )
         self.assertEqual(
             intelligent_mute["proxy_prompt"]["default"],
@@ -347,26 +355,26 @@ class ConfigModuleTest(unittest.TestCase):
         self.assertEqual(settings.repeat_threshold, 3)
         self.assertEqual(settings.interrupt_threshold, 3)
         self.assertEqual(settings.repeat_probability, 0.3)
-        self.assertTrue(settings.default_enabled)
+        self.assertTrue(settings.repeat_default_enabled)
         self.assertEqual(settings.interrupt_probability, 0.1)
         self.assertEqual(settings.interrupt_texts, ("打断甲",))
         self.assertTrue(settings.interrupt_default_enabled)
         self.assertFalse(settings.intelligent_interrupt_enabled)
-        self.assertEqual(settings.intelligent_interrupt_provider_id, "")
-        self.assertEqual(settings.intelligent_interrupt_model, "")
+        self.assertEqual(settings.llm_provider_id, "")
+        self.assertEqual(settings.llm_model, "")
         self.assertEqual(
             settings.intelligent_interrupt_prompt,
             DEFAULT_INTELLIGENT_INTERRUPT_PROMPT,
         )
-        self.assertFalse(settings.interrupt_mute_enabled)
-        self.assertEqual(settings.interrupt_mute_duration_min, 60)
-        self.assertEqual(settings.interrupt_mute_duration_max, 60)
-        self.assertEqual(settings.interrupt_mute_probability, 0.05)
-        self.assertEqual(settings.interrupt_mute_texts, (DEFAULT_INTERRUPT_MUTE_TEXT,))
-        self.assertFalse(settings.intelligent_interrupt_mute_enabled)
+        self.assertFalse(settings.mute_enabled)
+        self.assertEqual(settings.mute_duration_min, 60)
+        self.assertEqual(settings.mute_duration_max, 60)
+        self.assertEqual(settings.mute_probability, 0.05)
+        self.assertEqual(settings.mute_texts, (DEFAULT_MUTE_TEXT,))
+        self.assertFalse(settings.intelligent_mute_enabled)
         self.assertEqual(
-            settings.intelligent_interrupt_mute_prompt,
-            DEFAULT_INTELLIGENT_INTERRUPT_MUTE_PROMPT,
+            settings.intelligent_mute_prompt,
+            DEFAULT_INTELLIGENT_MUTE_PROMPT,
         )
         self.assertEqual(
             logger.warnings,
@@ -401,7 +409,7 @@ class ConfigModuleTest(unittest.TestCase):
 
         defaults = build_settings({}, CapturingLogger())
         self.assertEqual(defaults.repeat_cooldown_seconds, 1800)
-        self.assertEqual(defaults.intelligent_timeout_seconds, 15)
+        self.assertEqual(defaults.llm_timeout_seconds, 15)
 
         valid = build_settings(
             {
@@ -411,7 +419,7 @@ class ConfigModuleTest(unittest.TestCase):
             CapturingLogger(),
         )
         self.assertEqual(valid.repeat_cooldown_seconds, 60)
-        self.assertEqual(valid.intelligent_timeout_seconds, 120)
+        self.assertEqual(valid.llm_timeout_seconds, 120)
 
         for cooldown, timeout in ((59, 0), (86401, 121), (True, "5")):
             with self.subTest(cooldown=cooldown, timeout=timeout):
@@ -424,7 +432,7 @@ class ConfigModuleTest(unittest.TestCase):
                     logger,
                 )
                 self.assertEqual(invalid.repeat_cooldown_seconds, 1800)
-                self.assertEqual(invalid.intelligent_timeout_seconds, 15)
+                self.assertEqual(invalid.llm_timeout_seconds, 15)
                 self.assertEqual(len(logger.messages), 2)
 
     def test_trigger_thresholds_enforce_minimum_three(self) -> None:
@@ -464,11 +472,9 @@ class ConfigModuleTest(unittest.TestCase):
 
         logger = RecordingLogger()
         default_settings = build_settings({}, logger)
-        self.assertEqual(
-            default_settings.intelligent_interrupt_provider_mode, "astrbot"
-        )
-        self.assertEqual(default_settings.intelligent_interrupt_manual_api_base, "")
-        self.assertEqual(default_settings.intelligent_interrupt_manual_api_key, "")
+        self.assertEqual(default_settings.llm_mode, "astrbot")
+        self.assertEqual(default_settings.llm_api_base, "")
+        self.assertEqual(default_settings.llm_api_key, "")
 
         valid_settings = build_settings(
             {
@@ -482,18 +488,18 @@ class ConfigModuleTest(unittest.TestCase):
             logger,
         )
         self.assertEqual(
-            valid_settings.intelligent_interrupt_provider_mode,
+            valid_settings.llm_mode,
             "openai_compatible",
         )
         self.assertEqual(
-            valid_settings.intelligent_interrupt_manual_api_base,
+            valid_settings.llm_api_base,
             "http://localhost:8000/v1",
         )
         self.assertEqual(
-            valid_settings.intelligent_interrupt_manual_api_key,
+            valid_settings.llm_api_key,
             "manual-api-key",
         )
-        self.assertEqual(valid_settings.intelligent_interrupt_model, "manual-model")
+        self.assertEqual(valid_settings.llm_model, "manual-model")
 
         key_sentinel = "manual-api-key-must-not-appear-in-logs-" * 20
         invalid_settings = build_settings(
@@ -508,17 +514,17 @@ class ConfigModuleTest(unittest.TestCase):
             logger,
         )
         self.assertEqual(
-            invalid_settings.intelligent_interrupt_provider_mode,
+            invalid_settings.llm_mode,
             "openai_compatible",
         )
-        self.assertEqual(invalid_settings.intelligent_interrupt_manual_api_base, "")
-        self.assertEqual(invalid_settings.intelligent_interrupt_manual_api_key, "")
-        self.assertEqual(invalid_settings.intelligent_interrupt_model, "")
+        self.assertEqual(invalid_settings.llm_api_base, "")
+        self.assertEqual(invalid_settings.llm_api_key, "")
+        self.assertEqual(invalid_settings.llm_model, "")
         self.assertEqual(
             build_settings(
                 {"intelligent_provider": {"mode": "unsupported"}},
                 logger,
-            ).intelligent_interrupt_provider_mode,
+            ).llm_mode,
             "astrbot",
         )
         self.assertNotIn(key_sentinel, "\n".join(logger.warnings))
@@ -1184,28 +1190,28 @@ class StateServiceBoundaryTest(unittest.IsolatedAsyncioTestCase):
             config={},
             repeat_disabled_group_ids=set(),
             interrupt_disabled_group_ids=set(),
-            interrupt_mute_disabled_group_ids=set(),
+            mute_disabled_group_ids=set(),
             repeat_threshold=3,
             interrupt_threshold=3,
             repeat_probability=1.0,
-            default_enabled=True,
+            repeat_default_enabled=True,
             interrupt_probability=0.0,
             interrupt_texts=("打断！",),
             interrupt_default_enabled=False,
             intelligent_interrupt_enabled=False,
-            intelligent_interrupt_provider_mode="astrbot",
-            intelligent_interrupt_provider_id="",
-            intelligent_interrupt_manual_api_base="",
-            intelligent_interrupt_manual_api_key="",
-            intelligent_interrupt_model="",
+            llm_mode="astrbot",
+            llm_provider_id="",
+            llm_api_base="",
+            llm_api_key="",
+            llm_model="",
             intelligent_interrupt_prompt=DEFAULT_INTELLIGENT_INTERRUPT_PROMPT,
-            interrupt_mute_enabled=False,
-            interrupt_mute_duration_min=1,
-            interrupt_mute_duration_max=15,
-            interrupt_mute_probability=0.0,
-            interrupt_mute_texts=("用户{user}因命中打断复读禁言策略而被禁言{time}s",),
-            intelligent_interrupt_mute_enabled=False,
-            intelligent_interrupt_mute_prompt=DEFAULT_INTELLIGENT_INTERRUPT_MUTE_PROMPT,
+            mute_enabled=False,
+            mute_duration_min=1,
+            mute_duration_max=15,
+            mute_probability=0.0,
+            mute_texts=("用户{user}因命中打断复读禁言策略而被禁言{time}s",),
+            intelligent_mute_enabled=False,
+            intelligent_mute_prompt=DEFAULT_INTELLIGENT_MUTE_PROMPT,
         )
         service = RepeaterStateService(settings, load_states, save_states)
         await service.initialize()
@@ -1274,20 +1280,20 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(plugin.state_service.settings.interrupt_texts), 1)
         self.assertFalse(plugin.state_service.settings.intelligent_interrupt_enabled)
         self.assertEqual(
-            plugin.state_service.settings.intelligent_interrupt_provider_id,
+            plugin.state_service.settings.llm_provider_id,
             "",
         )
-        self.assertEqual(plugin.state_service.settings.intelligent_interrupt_model, "")
+        self.assertEqual(plugin.state_service.settings.llm_model, "")
         self.assertEqual(
             plugin.state_service.settings.intelligent_interrupt_prompt,
             DEFAULT_INTELLIGENT_INTERRUPT_PROMPT,
         )
         self.assertFalse(
-            plugin.state_service.settings.intelligent_interrupt_mute_enabled,
+            plugin.state_service.settings.intelligent_mute_enabled,
         )
         self.assertEqual(
-            plugin.state_service.settings.intelligent_interrupt_mute_prompt,
-            DEFAULT_INTELLIGENT_INTERRUPT_MUTE_PROMPT,
+            plugin.state_service.settings.intelligent_mute_prompt,
+            DEFAULT_INTELLIGENT_MUTE_PROMPT,
         )
 
         invalid = RepeaterPlugin(
@@ -1334,31 +1340,31 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
             },
         ).state_service.settings
         self.assertTrue(intelligent.intelligent_interrupt_enabled)
-        self.assertEqual(intelligent.intelligent_interrupt_provider_id, "provider-a")
-        self.assertEqual(intelligent.intelligent_interrupt_model, "model-b")
+        self.assertEqual(intelligent.llm_provider_id, "provider-a")
+        self.assertEqual(intelligent.llm_model, "model-b")
         self.assertEqual(
             intelligent.intelligent_interrupt_prompt,
             DEFAULT_INTELLIGENT_INTERRUPT_PROMPT,
         )
-        self.assertFalse(intelligent.intelligent_interrupt_mute_enabled)
+        self.assertFalse(intelligent.intelligent_mute_enabled)
         self.assertEqual(
-            intelligent.intelligent_interrupt_mute_prompt,
-            DEFAULT_INTELLIGENT_INTERRUPT_MUTE_PROMPT,
+            intelligent.intelligent_mute_prompt,
+            DEFAULT_INTELLIGENT_MUTE_PROMPT,
         )
         intelligent_mute = RepeaterPlugin(
             None,
             {"intelligent_mute": {"enabled": True, "prompt": " 自定义禁言提示 "}},
         ).state_service.settings
-        self.assertTrue(intelligent_mute.intelligent_interrupt_mute_enabled)
+        self.assertTrue(intelligent_mute.intelligent_mute_enabled)
         self.assertEqual(
-            intelligent_mute.intelligent_interrupt_mute_prompt,
+            intelligent_mute.intelligent_mute_prompt,
             "自定义禁言提示",
         )
 
     def test_interrupt_mute_config_validates_and_persists_groups(self) -> None:
         defaults = RepeaterPlugin(None, {}).state_service.settings
-        self.assertEqual(defaults.interrupt_mute_duration_min, 1)
-        self.assertEqual(defaults.interrupt_mute_duration_max, 15)
+        self.assertEqual(defaults.mute_duration_min, 1)
+        self.assertEqual(defaults.mute_duration_max, 15)
 
         config = MemoryConfig(
             {
@@ -1375,14 +1381,14 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
         plugin = RepeaterPlugin(None, config)
         settings = plugin.state_service.settings
 
-        self.assertTrue(settings.interrupt_mute_enabled)
-        self.assertEqual(settings.interrupt_mute_disabled_group_ids, {"42", "blocked"})
-        self.assertEqual(settings.interrupt_mute_duration_min, 120)
-        self.assertEqual(settings.interrupt_mute_duration_max, 120)
-        self.assertEqual(settings.interrupt_mute_probability, 0.25)
-        self.assertEqual(settings.interrupt_mute_texts, ("{user} {time}",))
-        self.assertTrue(plugin.state_service.is_interrupt_mute_enabled("enabled"))
-        self.assertFalse(plugin.state_service.is_interrupt_mute_enabled("blocked"))
+        self.assertTrue(settings.mute_enabled)
+        self.assertEqual(settings.mute_disabled_group_ids, {"42", "blocked"})
+        self.assertEqual(settings.mute_duration_min, 120)
+        self.assertEqual(settings.mute_duration_max, 120)
+        self.assertEqual(settings.mute_probability, 0.25)
+        self.assertEqual(settings.mute_texts, ("{user} {time}",))
+        self.assertTrue(plugin.state_service.is_mute_enabled("enabled"))
+        self.assertFalse(plugin.state_service.is_mute_enabled("blocked"))
 
         asyncio.run(settings.save_config())
         self.assertEqual(config["mute"]["disabled_group_ids"], ["42", "blocked"])
@@ -1400,12 +1406,12 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
                 }
             },
         ).state_service.settings
-        self.assertFalse(invalid.interrupt_mute_enabled)
-        self.assertEqual(invalid.interrupt_mute_disabled_group_ids, set())
-        self.assertEqual(invalid.interrupt_mute_duration_min, 1)
-        self.assertEqual(invalid.interrupt_mute_duration_max, 15)
-        self.assertEqual(invalid.interrupt_mute_probability, 0.05)
-        self.assertEqual(invalid.interrupt_mute_texts, (DEFAULT_INTERRUPT_MUTE_TEXT,))
+        self.assertFalse(invalid.mute_enabled)
+        self.assertEqual(invalid.mute_disabled_group_ids, set())
+        self.assertEqual(invalid.mute_duration_min, 1)
+        self.assertEqual(invalid.mute_duration_max, 15)
+        self.assertEqual(invalid.mute_probability, 0.05)
+        self.assertEqual(invalid.mute_texts, (DEFAULT_MUTE_TEXT,))
 
     async def test_distinct_users_and_repeat_cooldown(self) -> None:
         store: dict = {}
@@ -2149,7 +2155,14 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
         }
         config["intelligent_mute"] = {"enabled": True}
         plugin = MemoryRepeater({}, config, context=context)
+        history_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(history_directory.cleanup)
+        plugin.history_store = IntelligentHistoryStore(
+            Path(history_directory.name),
+            clock=lambda: datetime.now(timezone.utc),
+        )
         await plugin.initialize()
+        self.addAsyncCleanup(plugin.terminate)
         await interrupt_by_group_admin(plugin, "10017", bot)
 
         member = member_event("10017", "67890", "70", bot, sender_name="路人")
@@ -2171,6 +2184,14 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
                     "kwargs": {"model": "model-b"},
                 },
             ],
+        )
+
+        await plugin._drain_history_write_tasks()
+        history = await plugin.history_store.query(window="day", page_size=50)
+        self.assertEqual(history.summary["proxy_mute"], 1)
+        self.assertEqual(
+            [(record.kind, record.mute_duration_seconds) for record in history.records],
+            [("proxy_mute", 30)],
         )
 
     async def test_intelligent_proxy_mute_notice_falls_back_to_static_text(
@@ -2208,7 +2229,7 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
             "查看",
         )
 
-        self.assertIn("顶替提示文本：1 条", reply[0])
+        self.assertIn("打断禁言：开启", reply[0])
         self.assertIn("待兑现顶替禁言：群管 免于禁言", reply[0])
 
     async def test_intelligent_interrupt_mute_uses_shared_provider_and_model(
@@ -2293,7 +2314,7 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
                 {
                     "chat_provider_id": "provider-a",
                     "prompt": "被禁言用户：打断者\n禁言时长：30秒",
-                    "system_prompt": DEFAULT_INTELLIGENT_INTERRUPT_MUTE_PROMPT,
+                    "system_prompt": DEFAULT_INTELLIGENT_MUTE_PROMPT,
                     "kwargs": {"model": "model-b"},
                 },
             ],
@@ -2364,7 +2385,7 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
                 {
                     "chat_provider_id": "session-provider",
                     "prompt": "被禁言用户：打断者\n禁言时长：30秒",
-                    "system_prompt": DEFAULT_INTELLIGENT_INTERRUPT_MUTE_PROMPT,
+                    "system_prompt": DEFAULT_INTELLIGENT_MUTE_PROMPT,
                     "kwargs": {},
                 },
             ],
@@ -3756,7 +3777,7 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
             )
         )
 
-        plugin.state_service.settings.default_enabled = False
+        plugin.state_service.settings.repeat_default_enabled = False
         self.assertFalse(
             plugin.state_service.is_repeat_enabled(
                 "group-b", plugin.state_service.state_for("group-b")
@@ -3786,7 +3807,7 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
 
         state = plugin.state_service.group_states["interrupt-command"]
         self.assertEqual(status_reply[0].splitlines()[0], "本群打断复读：关闭")
-        self.assertIn("最小打断触发人数：3 名独立用户", status_reply[0])
+        self.assertIn("触发人数：3 人", status_reply[0])
         self.assertEqual(open_reply, ["已在本群开启打断复读。"])
         self.assertTrue(
             plugin.state_service.is_interrupt_enabled("interrupt-command", state)
@@ -3842,10 +3863,9 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
             FakeEvent("status", "member", "", "1"),
             "查看",
         )
-        self.assertIn("打断复读禁言：开启", reply[0])
+        self.assertIn("打断禁言：开启", reply[0])
         self.assertIn("禁言概率：25%", reply[0])
-        self.assertIn("禁言时长：10-20秒", reply[0])
-        self.assertIn("提示文本：2 条", reply[0])
+        self.assertIn("禁言时长：10–20 秒", reply[0])
 
         disabled_plugin = MemoryRepeater(
             {},
@@ -3862,7 +3882,7 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
             FakeEvent("disabled-status", "member", "", "1"),
             "查看",
         )
-        self.assertTrue(disabled_reply[0].endswith("打断复读禁言：关闭"))
+        self.assertTrue(disabled_reply[0].endswith("打断禁言：关闭"))
         parent_disabled_plugin = MemoryRepeater(
             {},
             {
@@ -3881,7 +3901,7 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
             "查看",
         )
         self.assertIn("本群打断复读：关闭", parent_disabled_reply[0])
-        self.assertTrue(parent_disabled_reply[0].endswith("打断复读禁言：关闭"))
+        self.assertTrue(parent_disabled_reply[0].endswith("打断禁言：关闭"))
 
     async def test_toggle_permissions_and_config_lists(self) -> None:
         config = MemoryConfig(
@@ -3995,7 +4015,7 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(plugin.state_service.is_repeat_enabled("configured", None))
         self.assertFalse(plugin.state_service.is_interrupt_enabled("configured", None))
-        self.assertFalse(plugin.state_service.is_interrupt_mute_enabled("configured"))
+        self.assertFalse(plugin.state_service.is_mute_enabled("configured"))
         self.assertEqual(config.save_count, 0)
         self.assertEqual(config["repeat"]["disabled_group_ids"], ["configured"])
         self.assertEqual(config["interrupt"]["disabled_group_ids"], ["configured"])
@@ -4067,7 +4087,7 @@ class RepeaterPluginTest(unittest.IsolatedAsyncioTestCase):
         await plugin.on_group_message(FakeEvent("disabled", "A", "忽略", "2"))
 
         self.assertEqual(reply[0].splitlines()[0], "本群自动复读：关闭")
-        self.assertIn("最小复读触发人数：3 名独立用户", reply[0])
+        self.assertIn("触发人数：3 人", reply[0])
         self.assertNotIn("disabled", plugin.state_service.group_states)
         self.assertNotIn("disabled", plugin.state_service.group_locks)
         self.assertEqual(store, {})
@@ -4345,20 +4365,20 @@ class IntelligentHistoryStoreTest(unittest.IsolatedAsyncioTestCase):
                     completion=(
                         f"completion {occurred_at_ms}" if outcome == "success" else None
                     ),
-                    repeat_user_count=3 if kind == "repeat" else None,
+                    repeat_user_count=3 if kind == "interrupt" else None,
                 )
 
             cutoff = now_ms - RETENTION_MS
             await store.append(record(cutoff - 1, kind="mute", outcome="failed"))
-            await store.append(record(cutoff, kind="repeat"))
+            await store.append(record(cutoff, kind="interrupt"))
             await store.append(record(local_day_start_ms - 1, kind="mute"))
-            await store.append(record(local_day_start_ms, kind="repeat"))
-            await store.append(record(now_ms - 1_000, kind="repeat"))
+            await store.append(record(local_day_start_ms, kind="interrupt"))
+            await store.append(record(now_ms - 1_000, kind="interrupt"))
 
             self.assertEqual(await store.purge_expired(), 1)
             today_first_page = await store.query(
                 window="day",
-                kind="repeat",
+                kind="interrupt",
                 page=1,
                 page_size=1,
             )
@@ -4371,7 +4391,7 @@ class IntelligentHistoryStoreTest(unittest.IsolatedAsyncioTestCase):
             )
             today_second_page = await store.query(
                 window="day",
-                kind="repeat",
+                kind="interrupt",
                 page=2,
                 page_size=1,
             )
@@ -4408,7 +4428,7 @@ class IntelligentHistoryStoreTest(unittest.IsolatedAsyncioTestCase):
             def record(occurred_at_ms: int) -> IntelligentActionRecord:
                 return IntelligentActionRecord(
                     occurred_at_ms=occurred_at_ms,
-                    kind="repeat",
+                    kind="interrupt",
                     source="runtime",
                     outcome="success",
                     provider_id="provider-a",
@@ -4461,7 +4481,7 @@ class IntelligentHistoryStoreTest(unittest.IsolatedAsyncioTestCase):
             def record(occurred_at_ms: int) -> IntelligentActionRecord:
                 return IntelligentActionRecord(
                     occurred_at_ms=occurred_at_ms,
-                    kind="repeat",
+                    kind="interrupt",
                     source="runtime",
                     outcome="success",
                     provider_id="provider-a",
@@ -4505,7 +4525,7 @@ class IntelligentHistoryStoreTest(unittest.IsolatedAsyncioTestCase):
                 await plugin.history_store.append(
                     IntelligentActionRecord(
                         occurred_at_ms=int(now.timestamp() * 1000),
-                        kind="repeat",
+                        kind="interrupt",
                         source="runtime",
                         outcome="success",
                         provider_id="provider-a",
@@ -4535,7 +4555,7 @@ class IntelligentHistoryStoreTest(unittest.IsolatedAsyncioTestCase):
                 await initial_store.append(
                     IntelligentActionRecord(
                         occurred_at_ms=occurred_at_ms,
-                        kind="repeat",
+                        kind="interrupt",
                         source="runtime",
                         outcome="success",
                         provider_id="provider-a",
@@ -4552,6 +4572,45 @@ class IntelligentHistoryStoreTest(unittest.IsolatedAsyncioTestCase):
                 [item.occurred_at_ms for item in records.records], [cutoff]
             )
 
+    async def test_legacy_repeat_kind_is_read_back_as_interrupt(self) -> None:
+        now = datetime(2026, 5, 13, 12, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            store = IntelligentHistoryStore(Path(directory), clock=lambda: now)
+            await store.initialize()
+            await store.append(
+                IntelligentActionRecord(
+                    occurred_at_ms=int(now.timestamp() * 1000),
+                    kind="interrupt",
+                    source="runtime",
+                    outcome="success",
+                    provider_id="provider-a",
+                    model="model-a",
+                    group_id="group-a",
+                    mute_duration_seconds=None,
+                    latency_ms=1,
+                )
+            )
+            for path in Path(directory).glob("*.jsonl"):
+                path.write_text(
+                    path.read_text(encoding="utf-8")
+                    .replace('"kind":"interrupt"', '"kind":"repeat"')
+                    .replace('"kind": "interrupt"', '"kind": "repeat"'),
+                    encoding="utf-8",
+                )
+            self.assertIn(
+                '"repeat"',
+                "".join(
+                    path.read_text(encoding="utf-8")
+                    for path in Path(directory).glob("*.jsonl")
+                ),
+            )
+
+            history = await store.query(window="24h", kind="interrupt")
+
+            self.assertEqual([item.kind for item in history.records], ["interrupt"])
+            self.assertEqual(history.summary["interrupt"], 1)
+            self.assertEqual(history.summary["proxy_mute"], 0)
+
     async def test_cancelled_append_waits_for_its_filesystem_worker(self) -> None:
         now = datetime(2026, 8, 1, 12, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as directory:
@@ -4562,7 +4621,7 @@ class IntelligentHistoryStoreTest(unittest.IsolatedAsyncioTestCase):
             await store.initialize()
             record = IntelligentActionRecord(
                 occurred_at_ms=int(now.timestamp() * 1000),
-                kind="repeat",
+                kind="interrupt",
                 source="runtime",
                 outcome="success",
                 provider_id="provider-a",
@@ -4622,33 +4681,39 @@ class IntelligentHistoryStoreTest(unittest.IsolatedAsyncioTestCase):
 class IntelligentConsolePageTest(unittest.TestCase):
     def test_rendered_page_loads_bridge_before_application(self) -> None:
         page_path = (
-            Path(__file__).resolve().parents[1]
-            / "pages"
-            / "intelligent-console"
-            / "index.html"
+            Path(__file__).resolve().parents[1] / "pages" / "console" / "index.html"
         )
-        rendered = PluginPageService(None).rewrite_plugin_page_html(
-            page_path.read_text(encoding="utf-8"),
-            "astrbot_plugin_repeater",
-            "intelligent-console",
-            "index.html",
-            theme=None,
-            extra_query_params={"asset_token": "test-token"},
-        )
+        service = PluginPageService(None)
+        html = page_path.read_text(encoding="utf-8")
+        params = {"asset_token": "test-token"}
+        if hasattr(service, "process_plugin_page_html"):
+            # AstrBot 4.29 在路径中传递令牌，页面资源继续使用相对地址。
+            rendered = service.process_plugin_page_html(
+                html, theme=None, extra_query_params=params
+            )
+            application_url = "./app.js"
+        else:
+            rendered = service.rewrite_plugin_page_html(
+                html,
+                "astrbot_plugin_repeater",
+                "console",
+                "index.html",
+                theme=None,
+                extra_query_params=params,
+            )
+            application_url = "console/app.js?asset_token=test-token"
 
         bridge_position = rendered.index(
             "/api/plugin/page/bridge-sdk.js?asset_token=test-token",
         )
-        application_position = rendered.index(
-            "intelligent-console/app.js?asset_token=test-token",
-        )
+        application_position = rendered.index(application_url)
         self.assertLess(bridge_position, application_position)
 
-    def test_failed_key_clear_allows_preserving_then_rotating_key(self) -> None:
+    def test_console_page_script_against_real_markup(self) -> None:
         project_root = Path(__file__).resolve().parents[1]
         try:
             result = subprocess.run(
-                ["node", "tests/intelligent_console_state_test.mjs"],
+                ["node", "tests/console_page_test.mjs"],
                 cwd=project_root,
                 capture_output=True,
                 text=True,
@@ -4688,15 +4753,16 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                     (route, tuple(methods))
                     for route, _handler, methods, _desc in context.registered_web_apis
                 }
-                prefix = "/astrbot_plugin_repeater/intelligent-console"
+                prefix = "/astrbot_plugin_repeater/console"
                 self.assertEqual(
                     registered,
                     {
                         (f"{prefix}/config", ("GET",)),
                         (f"{prefix}/models", ("GET",)),
                         (f"{prefix}/config", ("POST",)),
-                        (f"{prefix}/test/repeat", ("POST",)),
+                        (f"{prefix}/test/interrupt", ("POST",)),
                         (f"{prefix}/test/mute", ("POST",)),
+                        (f"{prefix}/test/proxy_mute", ("POST",)),
                         (f"{prefix}/history", ("GET",)),
                         (f"{prefix}/history/clear", ("POST",)),
                     },
@@ -4707,9 +4773,9 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                     )
                 self.assertEqual(config_payload["status"], "ok")
                 self.assertTrue(config_payload["data"]["provider_exists"])
-                self.assertEqual(config_payload["data"]["provider_mode"], "astrbot")
-                self.assertEqual(config_payload["data"]["manual_api_base"], "")
-                self.assertFalse(config_payload["data"]["manual_api_key_configured"])
+                self.assertEqual(config_payload["data"]["mode"], "astrbot")
+                self.assertEqual(config_payload["data"]["api_base"], "")
+                self.assertFalse(config_payload["data"]["api_key_configured"])
                 self.assertEqual(
                     [item["id"] for item in config_payload["data"]["providers"]],
                     ["provider-a", "provider-b"],
@@ -4738,14 +4804,35 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                     )
                 self.assertEqual(save_payload["status"], "ok")
                 self.assertEqual(
-                    save_payload["data"],
                     {
-                        "provider_mode": "astrbot",
-                        "provider_id": "provider-b",
-                        "manual_api_base": "",
-                        "model": "custom-model",
-                        "manual_api_key_configured": False,
+                        key: save_payload["data"][key]
+                        for key in (
+                            "mode",
+                            "provider_id",
+                            "api_base",
+                            "model",
+                            "api_key_configured",
+                        )
                     },
+                    {
+                        "mode": "astrbot",
+                        "provider_id": "provider-b",
+                        "api_base": "",
+                        "model": "custom-model",
+                        "api_key_configured": False,
+                    },
+                )
+                self.assertEqual(
+                    save_payload["data"]["features"],
+                    {
+                        "intelligent_interrupt_enabled": False,
+                        "intelligent_mute_enabled": False,
+                        "mute_enabled": False,
+                    },
+                )
+                self.assertEqual(
+                    [item["id"] for item in save_payload["data"]["providers"]],
+                    ["provider-a", "provider-b"],
                 )
                 self.assertEqual(
                     config["intelligent_provider"]["provider_id"],
@@ -4755,7 +4842,7 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                     config["intelligent_provider"]["model"], "custom-model"
                 )
                 self.assertEqual(
-                    plugin.state_service.settings.intelligent_interrupt_provider_id,
+                    plugin.state_service.settings.llm_provider_id,
                     "provider-b",
                 )
             finally:
@@ -4965,7 +5052,7 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
             plugin.history_store = store
             await plugin.initialize()
             try:
-                for kind in ("repeat", "mute"):
+                for kind in ("interrupt", "mute"):
                     await store.append(
                         IntelligentActionRecord(
                             occurred_at_ms=int(now.timestamp() * 1000),
@@ -5027,10 +5114,10 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                 "web_console.request",
                 FakePageRequest(
                     body={
-                        "provider_mode": "openai_compatible",
+                        "mode": "openai_compatible",
                         "provider_id": "saved-astrbot-provider",
-                        "manual_api_base": " http://127.0.0.1:9000/v1/ ",
-                        "manual_api_key": rotated_key,
+                        "api_base": " http://127.0.0.1:9000/v1/ ",
+                        "api_key": rotated_key,
                         "model": "manual-model-v2",
                     },
                 ),
@@ -5041,13 +5128,22 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(save_payload["status"], "ok")
             self.assertEqual(context.catalog_calls, 0)
             self.assertEqual(
-                save_payload["data"],
                 {
-                    "provider_mode": "openai_compatible",
+                    key: save_payload["data"][key]
+                    for key in (
+                        "mode",
+                        "provider_id",
+                        "api_base",
+                        "model",
+                        "api_key_configured",
+                    )
+                },
+                {
+                    "mode": "openai_compatible",
                     "provider_id": "saved-astrbot-provider",
-                    "manual_api_base": "http://127.0.0.1:9000/v1",
+                    "api_base": "http://127.0.0.1:9000/v1",
                     "model": "manual-model-v2",
-                    "manual_api_key_configured": True,
+                    "api_key_configured": True,
                 },
             )
             self.assertNotIn(rotated_key, save_response.body.decode("utf-8"))
@@ -5059,16 +5155,16 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                 "web_console.request",
                 FakePageRequest(
                     body={
-                        "provider_mode": "openai_compatible",
+                        "mode": "openai_compatible",
                         "provider_id": "saved-astrbot-provider",
-                        "manual_api_base": "http://127.0.0.1:9000/v1",
+                        "api_base": "http://127.0.0.1:9000/v1",
                         "model": "manual-model-v3",
                     },
                 ),
             ):
                 preserve_response = await plugin.console.save_config()
             preserve_payload = response_payload(preserve_response)
-            self.assertTrue(preserve_payload["data"]["manual_api_key_configured"])
+            self.assertTrue(preserve_payload["data"]["api_key_configured"])
             self.assertEqual(
                 config["intelligent_provider"]["manual_api_key"],
                 rotated_key,
@@ -5080,7 +5176,7 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
             config_payload = response_payload(config_response)
             self.assertEqual(config_payload["status"], "ok")
             self.assertTrue(config_payload["data"]["provider_exists"])
-            self.assertTrue(config_payload["data"]["manual_api_key_configured"])
+            self.assertTrue(config_payload["data"]["api_key_configured"])
             self.assertEqual(context.catalog_calls, 0)
             self.assertNotIn(rotated_key, config_response.body.decode("utf-8"))
             self.assertFalse(config_payload["data"]["provider_catalog_available"])
@@ -5098,10 +5194,10 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                 "web_console.request",
                 FakePageRequest(
                     body={
-                        "provider_mode": "astrbot",
+                        "mode": "astrbot",
                         "provider_id": "",
-                        "manual_api_base": "http://127.0.0.1:9000/v1",
-                        "manual_api_key": astrbot_mode_key,
+                        "api_base": "http://127.0.0.1:9000/v1",
+                        "api_key": astrbot_mode_key,
                         "model": "manual-model-v3",
                     },
                 ),
@@ -5109,9 +5205,9 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                 astrbot_response = await plugin.console.save_config()
             astrbot_payload = response_payload(astrbot_response)
             self.assertEqual(astrbot_payload["status"], "ok")
-            self.assertEqual(astrbot_payload["data"]["provider_mode"], "astrbot")
+            self.assertEqual(astrbot_payload["data"]["mode"], "astrbot")
             self.assertTrue(
-                astrbot_payload["data"]["manual_api_key_configured"],
+                astrbot_payload["data"]["api_key_configured"],
             )
             self.assertEqual(
                 config["intelligent_provider"]["manual_api_key"],
@@ -5121,24 +5217,26 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                 astrbot_mode_key,
                 astrbot_response.body.decode("utf-8"),
             )
-            self.assertEqual(context.catalog_calls, 1)
+            # AstrBot mode returns the provider catalog with the saved payload.
+            self.assertFalse(astrbot_payload["data"]["provider_catalog_available"])
+            self.assertEqual(context.catalog_calls, 2)
             with patch(
                 "web_console.request",
                 FakePageRequest(
                     body={
-                        "provider_mode": "openai_compatible",
+                        "mode": "openai_compatible",
                         "provider_id": "saved-astrbot-provider",
-                        "manual_api_base": "http://127.0.0.1:9000/v1",
-                        "manual_api_key": "",
+                        "api_base": "http://127.0.0.1:9000/v1",
+                        "api_key": "",
                         "model": "manual-model-v3",
                     },
                 ),
             ):
                 clear_response = await plugin.console.save_config()
             clear_payload = response_payload(clear_response)
-            self.assertFalse(clear_payload["data"]["manual_api_key_configured"])
+            self.assertFalse(clear_payload["data"]["api_key_configured"])
             self.assertEqual(config["intelligent_provider"]["manual_api_key"], "")
-            self.assertEqual(context.catalog_calls, 1)
+            self.assertEqual(context.catalog_calls, 2)
             self.assertNotIn(original_key, clear_response.body.decode("utf-8"))
             self.assertNotIn(rotated_key, clear_response.body.decode("utf-8"))
         finally:
@@ -5187,10 +5285,10 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                     await plugin.on_group_message(second)
                     await plugin.on_group_message(third)
                     repeat_payload = response_payload(
-                        await plugin.console.test_repeat(),
+                        await plugin.console.test_handler("interrupt")(),
                     )
                     mute_payload = response_payload(
-                        await plugin.console.test_mute(),
+                        await plugin.console.test_handler("mute")(),
                     )
                     await plugin._drain_history_write_tasks()
 
@@ -5200,7 +5298,7 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(mute_payload["status"], "ok")
                     self.assertEqual(
                         repeat_payload["data"]["provider_id"],
-                        MANUAL_OPENAI_COMPATIBLE_PROVIDER_ID,
+                        OPENAI_COMPATIBLE_PROVIDER_ID,
                     )
                     self.assertEqual(context.provider_calls, [])
                     self.assertEqual(context.llm_calls, [])
@@ -5224,17 +5322,15 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                         },
                         {
                             build_interrupt_prompt("测试复读内容"),
-                            build_interrupt_prompt(
-                                "这是智能打断测试使用的固定示例消息。"
-                            ),
-                            "被禁言用户：测试用户\n禁言时长：60秒",
+                            build_interrupt_prompt(TEST_INTERRUPT_MESSAGE),
+                            "被禁言用户：测试群友\n禁言时长：60秒",
                         },
                     )
                     history = await store.query(window="day", page_size=50)
                     self.assertEqual(history.summary["total"], 3)
                     self.assertTrue(
                         all(
-                            record.provider_id == MANUAL_OPENAI_COMPATIBLE_PROVIDER_ID
+                            record.provider_id == OPENAI_COMPATIBLE_PROVIDER_ID
                             for record in history.records
                         ),
                     )
@@ -5320,7 +5416,7 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                         await plugin.on_group_message(first)
                         await plugin.on_group_message(second)
                         await plugin.on_group_message(third)
-                        page_response = await plugin.console.test_repeat()
+                        page_response = await plugin.console.test_handler("interrupt")()
                     await plugin._drain_history_write_tasks()
 
                     page_payload = response_payload(page_response)
@@ -5388,7 +5484,7 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                     await plugin.on_group_message(first)
                     await plugin.on_group_message(second)
                     await plugin.on_group_message(third)
-                    page_response = await plugin.console.test_repeat()
+                    page_response = await plugin.console.test_handler("interrupt")()
                 await plugin._drain_history_write_tasks()
 
                 page_payload = response_payload(page_response)
@@ -5405,7 +5501,7 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(history.summary["failed"], 1)
                 self.assertTrue(
                     all(
-                        record.provider_id == MANUAL_OPENAI_COMPATIBLE_PROVIDER_ID
+                        record.provider_id == OPENAI_COMPATIBLE_PROVIDER_ID
                         for record in history.records
                     ),
                 )
@@ -5569,10 +5665,10 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                 "web_console.request",
                 FakePageRequest(
                     body={
-                        "provider_mode": "openai_compatible",
+                        "mode": "openai_compatible",
                         "provider_id": "",
-                        "manual_api_base": "http://127.0.0.1:8000",
-                        "manual_api_key": replacement_key,
+                        "api_base": "http://127.0.0.1:8000",
+                        "api_key": replacement_key,
                         "model": "manual-model",
                     },
                 ),
@@ -5604,14 +5700,15 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
         await plugin.initialize()
         try:
             await plugin.console.save_provider_settings(
+                mode="astrbot",
                 provider_id="provider-b",
                 model="model-b",
             )
 
             settings = plugin.state_service.settings
-            self.assertEqual(settings.intelligent_interrupt_provider_id, "provider-b")
-            self.assertEqual(settings.intelligent_interrupt_model, "model-b")
-            self.assertEqual(settings.intelligent_timeout_seconds, 30)
+            self.assertEqual(settings.llm_provider_id, "provider-b")
+            self.assertEqual(settings.llm_model, "model-b")
+            self.assertEqual(settings.llm_timeout_seconds, 30)
             self.assertIs(settings.config, config)
             self.assertEqual(config["intelligent_provider"]["timeout_seconds"], 30)
             self.assertEqual(config.save_count, 1)
@@ -5626,6 +5723,7 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
         await plugin.initialize()
         try:
             await plugin.console.save_provider_settings(
+                mode="astrbot",
                 provider_id="saved-provider",
                 model="saved-model",
             )
@@ -5659,9 +5757,9 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
             plugin.console.save_provider_settings(
                 provider_id="saved-provider",
                 model="saved-model",
-                provider_mode="openai_compatible",
-                manual_api_base="https://saved.example/v1",
-                manual_api_key="saved-key",
+                mode="openai_compatible",
+                api_base="https://saved.example/v1",
+                api_key="saved-key",
             ),
         )
         try:
@@ -5691,23 +5789,23 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                 "saved-key",
             )
             self.assertEqual(
-                plugin.state_service.settings.intelligent_interrupt_provider_id,
+                plugin.state_service.settings.llm_provider_id,
                 "saved-provider",
             )
             self.assertEqual(
-                plugin.state_service.settings.intelligent_interrupt_model,
+                plugin.state_service.settings.llm_model,
                 "saved-model",
             )
             self.assertEqual(
-                plugin.state_service.settings.intelligent_interrupt_provider_mode,
+                plugin.state_service.settings.llm_mode,
                 "openai_compatible",
             )
             self.assertEqual(
-                plugin.state_service.settings.intelligent_interrupt_manual_api_base,
+                plugin.state_service.settings.llm_api_base,
                 "https://saved.example/v1",
             )
             self.assertEqual(
-                plugin.state_service.settings.intelligent_interrupt_manual_api_key,
+                plugin.state_service.settings.llm_api_key,
                 "saved-key",
             )
         finally:
@@ -5742,31 +5840,54 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
             await plugin.initialize()
             try:
                 repeat_payload = response_payload(
-                    await plugin.console.test_repeat(),
+                    await plugin.console.test_handler("interrupt")(),
                 )
-                mute_payload = response_payload(await plugin.console.test_mute())
+                mute_payload = response_payload(
+                    await plugin.console.test_handler("mute")()
+                )
+                proxy_payload = response_payload(
+                    await plugin.console.test_handler("proxy_mute")()
+                )
                 self.assertEqual(repeat_payload["status"], "ok")
                 self.assertEqual(mute_payload["status"], "ok")
+                self.assertEqual(proxy_payload["status"], "ok")
+                self.assertEqual(
+                    set(repeat_payload["data"]),
+                    {"text", "prompt", "provider_id", "model", "latency_ms"},
+                )
+                self.assertEqual(repeat_payload["data"]["text"], "测试生成文案")
                 self.assertEqual(context.provider_calls, [])
-                self.assertEqual(len(context.llm_calls), 2)
+                self.assertEqual(len(context.llm_calls), 3)
                 self.assertEqual(
                     context.llm_calls[0]["prompt"],
-                    build_interrupt_prompt("这是智能打断测试使用的固定示例消息。"),
+                    build_interrupt_prompt(TEST_INTERRUPT_MESSAGE),
                 )
                 self.assertEqual(
                     context.llm_calls[1]["prompt"],
-                    "被禁言用户：测试用户\n禁言时长：60秒",
+                    "被禁言用户：测试群友\n禁言时长：60秒",
+                )
+                self.assertEqual(
+                    context.llm_calls[2]["prompt"],
+                    build_proxy_mute_prompt(TEST_USER_NAME, TEST_ADMIN_NAME, 60),
                 )
                 self.assertEqual(plugin.state_service.group_states, {})
                 history = await store.query(window="day", page_size=50)
-                self.assertEqual(history.summary["total"], 2)
-                self.assertEqual(history.summary["success"], 2)
+                self.assertEqual(history.summary["total"], 3)
+                self.assertEqual(history.summary["success"], 3)
                 self.assertEqual(
                     {record.source for record in history.records},
                     {"manual_test"},
                 )
                 self.assertEqual(
-                    {record.kind for record in history.records}, {"repeat", "mute"}
+                    {
+                        record.kind: record.mute_duration_seconds
+                        for record in history.records
+                    },
+                    {"interrupt": None, "mute": 60, "proxy_mute": 60},
+                )
+                self.assertEqual(
+                    {record.kind for record in history.records},
+                    {"interrupt", "mute", "proxy_mute"},
                 )
                 with patch("web_console.request", FakePageRequest()):
                     history_payload = response_payload(
@@ -5775,15 +5896,15 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                 repeat_record = next(
                     record
                     for record in history_payload["data"]["records"]
-                    if record["kind"] == "repeat"
+                    if record["kind"] == "interrupt"
                 )
                 self.assertEqual(
                     repeat_record["message_text"],
-                    "这是智能打断测试使用的固定示例消息。",
+                    TEST_INTERRUPT_MESSAGE,
                 )
                 self.assertEqual(
                     repeat_record["prompt"],
-                    build_interrupt_prompt("这是智能打断测试使用的固定示例消息。"),
+                    build_interrupt_prompt(TEST_INTERRUPT_MESSAGE),
                 )
                 self.assertEqual(repeat_record["completion"], "测试生成文案")
             finally:
@@ -5808,7 +5929,7 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
             plugin.history_store = store
             await plugin.initialize()
             try:
-                response = await plugin.console.test_repeat()
+                response = await plugin.console.test_handler("interrupt")()
                 payload = response_payload(response)
                 self.assertEqual(response.status_code, 409)
                 self.assertEqual(payload["data"]["code"], "provider_resolution_failed")
@@ -5820,11 +5941,11 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(history.records[0].source, "manual_test")
                 self.assertEqual(
                     history.records[0].message_text,
-                    "这是智能打断测试使用的固定示例消息。",
+                    TEST_INTERRUPT_MESSAGE,
                 )
                 self.assertEqual(
                     history.records[0].prompt,
-                    build_interrupt_prompt("这是智能打断测试使用的固定示例消息。"),
+                    build_interrupt_prompt(TEST_INTERRUPT_MESSAGE),
                 )
                 self.assertIsNone(history.records[0].completion)
             finally:
@@ -5850,7 +5971,7 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
             plugin.history_store = store
             await plugin.initialize()
             try:
-                response = await plugin.console.test_repeat()
+                response = await plugin.console.test_handler("interrupt")()
                 payload = response_payload(response)
                 self.assertEqual(response.status_code, 409)
                 self.assertEqual(payload["data"]["code"], "provider_resolution_failed")
@@ -5859,11 +5980,11 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(history.summary["failed"], 1)
                 self.assertEqual(
                     history.records[0].message_text,
-                    "这是智能打断测试使用的固定示例消息。",
+                    TEST_INTERRUPT_MESSAGE,
                 )
                 self.assertEqual(
                     history.records[0].prompt,
-                    build_interrupt_prompt("这是智能打断测试使用的固定示例消息。"),
+                    build_interrupt_prompt(TEST_INTERRUPT_MESSAGE),
                 )
                 self.assertIsNone(history.records[0].completion)
             finally:
@@ -5926,6 +6047,60 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
         finally:
             await plugin.terminate()
 
+    async def test_config_body_validation_and_history_kind_filter(self) -> None:
+        now = datetime(2026, 8, 1, 12, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            plugin = MemoryRepeater({}, context=FakePageContext())
+            store = IntelligentHistoryStore(Path(directory), clock=lambda: now)
+            plugin.history_store = store
+            await plugin.initialize()
+            try:
+                for body in (
+                    {"mode": "manual"},
+                    {"mode": "openai_compatible", "api_base": "ftp://example.com"},
+                    {"mode": "openai_compatible", "api_key": 123},
+                    {"provider_id": 1},
+                ):
+                    with self.subTest(body=body):
+                        with patch("web_console.request", FakePageRequest(body=body)):
+                            response = await plugin.console.save_config()
+                        self.assertEqual(response.status_code, 400)
+                        self.assertEqual(response_payload(response)["status"], "error")
+                self.assertEqual(plugin.state_service.settings.llm_mode, "astrbot")
+
+                for kind in ("interrupt", "mute", "proxy_mute"):
+                    await store.append(
+                        IntelligentActionRecord(
+                            occurred_at_ms=int(now.timestamp() * 1000),
+                            kind=kind,
+                            source="runtime",
+                            outcome="success",
+                            provider_id="provider-a",
+                            model="model-a",
+                            group_id="group-a",
+                            mute_duration_seconds=None if kind == "interrupt" else 5,
+                            latency_ms=1,
+                        )
+                    )
+                for kind, total in (("all", 3), ("proxy_mute", 1), ("mute", 1)):
+                    with self.subTest(kind=kind):
+                        with patch(
+                            "web_console.request",
+                            FakePageRequest(query={"kind": kind}),
+                        ):
+                            payload = response_payload(
+                                await plugin.console.get_history()
+                            )
+                        self.assertEqual(payload["data"]["pagination"]["total"], total)
+                        self.assertEqual(payload["data"]["summary"]["total"], total)
+                with patch(
+                    "web_console.request", FakePageRequest(query={"kind": "repeat"})
+                ):
+                    rejected = await plugin.console.get_history()
+                self.assertEqual(rejected.status_code, 400)
+            finally:
+                await plugin.terminate()
+
     async def test_console_request_drains_before_termination(self) -> None:
         context = BlockingPageContext(
             response=LLMResponse("assistant", completion_text="测试文案"),
@@ -5946,7 +6121,7 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
             for route, handler, _methods, _description in context.registered_web_apis
         }
         request_task = asyncio.create_task(
-            handlers["/astrbot_plugin_repeater/intelligent-console/test/repeat"](),
+            handlers["/astrbot_plugin_repeater/console/test/interrupt"](),
         )
         termination_task: asyncio.Task[None] | None = None
         try:
@@ -5961,7 +6136,7 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
             await termination_task
 
             stopped_response = await handlers[
-                "/astrbot_plugin_repeater/intelligent-console/test/repeat"
+                "/astrbot_plugin_repeater/console/test/interrupt"
             ]()
             self.assertEqual(stopped_response.status_code, 503)
         finally:
@@ -6161,8 +6336,8 @@ class IntelligentConsoleApiTest(unittest.IsolatedAsyncioTestCase):
         )
         old_settings = plugin.state_service.settings
         new_settings = copy.deepcopy(old_settings)
-        new_settings.intelligent_interrupt_provider_id = "new-provider"
-        new_settings.intelligent_interrupt_model = "new-model"
+        new_settings.llm_provider_id = "new-provider"
+        new_settings.llm_model = "new-model"
         new_settings.intelligent_interrupt_prompt = "new prompt"
         plugin.state_service = SnapshotSwitchingStateService(
             plugin.state_service,

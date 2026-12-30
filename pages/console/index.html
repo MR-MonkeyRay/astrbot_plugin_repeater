@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>复读机控制台</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="shell" aria-labelledby="page-title">
+      <header class="masthead">
+        <div class="brand">
+          <svg class="brand-mark" viewBox="0 0 48 40" aria-hidden="true">
+            <rect class="brand-echo" x="14" y="2" width="32" height="20" rx="10" />
+            <rect class="brand-echo-mid" x="8" y="9" width="32" height="20" rx="10" />
+            <path class="brand-bubble" d="M12 16h20a10 10 0 0 1 0 20H12l-6 4 1.6-6.2A10 10 0 0 1 12 16Z" />
+          </svg>
+          <div>
+            <h1 id="page-title" data-i18n="heading">复读机控制台</h1>
+            <p class="lede" data-i18n="intro">配置智能打断与智能禁言提示共用的 LLM 供应商，测试生成效果，查看近 7 天的调用记录。</p>
+          </div>
+        </div>
+        <ul class="feature-status" aria-label="智能功能状态" data-i18n-aria-label="status.label">
+          <li class="feature" id="status-interrupt" data-state="off">
+            <span class="feature-dot" aria-hidden="true"></span>
+            <span data-i18n="status.interrupt">智能打断</span>
+            <strong class="feature-state">未启用</strong>
+          </li>
+          <li class="feature" id="status-mute" data-state="off">
+            <span class="feature-dot" aria-hidden="true"></span>
+            <span data-i18n="status.mute">智能禁言提示</span>
+            <strong class="feature-state">未启用</strong>
+          </li>
+        </ul>
+      </header>
+
+      <nav class="tabs" role="tablist" aria-label="页面导航" data-i18n-aria-label="tabs.label">
+        <button class="tab" id="tab-settings" role="tab" type="button" data-view="settings" aria-controls="view-settings" aria-selected="true">
+          <span data-i18n="tabs.settings">供应商设置</span>
+          <span class="tab-badge" id="tab-dirty" hidden aria-hidden="true"></span>
+        </button>
+        <button class="tab" id="tab-tests" role="tab" type="button" data-view="tests" aria-controls="view-tests" aria-selected="false" tabindex="-1">
+          <span data-i18n="tabs.tests">生成测试</span>
+        </button>
+        <button class="tab" id="tab-history" role="tab" type="button" data-view="history" aria-controls="view-history" aria-selected="false" tabindex="-1">
+          <span data-i18n="tabs.history">调用记录</span>
+        </button>
+      </nav>
+
+      <!-- 供应商设置 -->
+      <section class="view" id="view-settings" role="tabpanel" aria-labelledby="tab-settings">
+        <form class="panel settings" id="settings-form" novalidate>
+          <header class="panel-head">
+            <div>
+              <h2 data-i18n="settings.title">LLM 供应商</h2>
+              <p class="panel-note" data-i18n="settings.description">智能打断与智能禁言提示共用此设置。超时时间请在插件配置中修改。</p>
+            </div>
+            <span class="pill" id="timeout-pill" hidden></span>
+          </header>
+
+          <fieldset class="mode-picker" id="mode-picker">
+            <legend data-i18n="settings.mode.label">接入方式</legend>
+            <label class="mode-option">
+              <input type="radio" name="mode" value="astrbot" checked />
+              <span class="mode-name" data-i18n="settings.mode.astrbot">AstrBot 聊天供应商</span>
+              <span class="mode-hint" data-i18n="settings.mode.astrbot_hint">使用 AstrBot 中已配置的供应商</span>
+            </label>
+            <label class="mode-option">
+              <input type="radio" name="mode" value="openai_compatible" />
+              <span class="mode-name" data-i18n="settings.mode.openai_compatible">OpenAI 兼容直连</span>
+              <span class="mode-hint" data-i18n="settings.mode.openai_compatible_hint">直接请求任意 OpenAI 兼容接口</span>
+            </label>
+          </fieldset>
+
+          <div class="fields">
+            <div class="field" id="field-provider" data-mode="astrbot">
+              <label for="provider" data-i18n="settings.provider.label">聊天供应商</label>
+              <select id="provider" aria-describedby="provider-hint"></select>
+              <p class="hint" id="provider-hint" data-i18n="settings.provider.hint">留空时跟随触发消息所在会话的供应商；生成测试需要指定供应商。</p>
+            </div>
+
+            <div class="field" id="field-api-base" data-mode="openai_compatible" hidden>
+              <label for="api-base" data-i18n="settings.api_base.label">API Base URL</label>
+              <input id="api-base" type="url" maxlength="256" autocomplete="off" spellcheck="false" inputmode="url" aria-describedby="api-base-hint" data-i18n-placeholder="settings.api_base.placeholder" placeholder="https://api.example.com/v1" />
+              <p class="hint" id="api-base-hint" data-i18n="settings.api_base.hint">通常以 /v1 结尾；不能包含账号、密码或查询串。</p>
+            </div>
+
+            <div class="field" id="field-api-key" data-mode="openai_compatible" hidden>
+              <div class="field-label-row">
+                <label for="api-key" data-i18n="settings.api_key.label">API Key</label>
+                <span class="key-state" id="api-key-state" data-state="empty">未保存</span>
+              </div>
+              <div class="input-with-action">
+                <input id="api-key" type="password" maxlength="512" autocomplete="new-password" spellcheck="false" aria-describedby="api-key-hint" />
+                <button class="button button-ghost" id="api-key-clear" type="button" data-i18n="settings.api_key.clear" hidden>清除</button>
+              </div>
+              <p class="hint" id="api-key-hint" data-i18n="settings.api_key.hint">保存后不会在页面上显示。</p>
+            </div>
+
+            <div class="field">
+              <label for="model" data-i18n="settings.model.label">模型 ID</label>
+              <input id="model" list="model-options" maxlength="256" autocomplete="off" spellcheck="false" aria-describedby="model-hint" />
+              <datalist id="model-options"></datalist>
+              <p class="hint" id="model-hint"></p>
+            </div>
+          </div>
+
+          <footer class="form-actions">
+            <p class="feedback" id="settings-feedback" role="status" aria-live="polite"></p>
+            <button class="button button-ghost" id="settings-reset" type="button" data-i18n="settings.reset" hidden>撤销更改</button>
+            <button class="button button-primary" id="settings-save" type="submit" data-i18n="settings.save" disabled>保存</button>
+          </footer>
+        </form>
+      </section>
+
+      <!-- 生成测试 -->
+      <section class="view" id="view-tests" role="tabpanel" aria-labelledby="tab-tests" hidden>
+        <p class="view-note" data-i18n="tests.description">用固定的模拟输入调用已保存的供应商。结果只显示在本页，不会发到群里，也不会禁言或改变复读状态。</p>
+        <p class="notice" id="tests-unsaved" data-i18n="tests.unsaved" hidden>供应商设置有未保存的更改，测试仍使用已保存的配置。</p>
+        <div class="test-grid">
+          <article class="panel test" data-kind="interrupt" aria-labelledby="test-interrupt-title">
+            <h2 id="test-interrupt-title" data-i18n="tests.interrupt.title">智能打断</h2>
+            <p class="test-input"><span data-i18n="tests.input_label">模拟输入</span><span data-i18n="tests.interrupt.input">群友连续发送「今晚吃什么」</span></p>
+            <div class="chat" aria-live="polite"><p class="chat-empty" data-i18n="tests.empty">点击「生成」预览群聊中的效果。</p></div>
+            <button class="button test-run" type="button" data-i18n="tests.run">生成</button>
+          </article>
+          <article class="panel test" data-kind="mute" aria-labelledby="test-mute-title">
+            <h2 id="test-mute-title" data-i18n="tests.mute.title">智能禁言提示</h2>
+            <p class="test-input"><span data-i18n="tests.input_label">模拟输入</span><span data-i18n="tests.mute.input">「测试群友」被禁言 60 秒</span></p>
+            <div class="chat" aria-live="polite"><p class="chat-empty" data-i18n="tests.empty">点击「生成」预览群聊中的效果。</p></div>
+            <button class="button test-run" type="button" data-i18n="tests.run">生成</button>
+          </article>
+          <article class="panel test" data-kind="proxy_mute" aria-labelledby="test-proxy-title">
+            <h2 id="test-proxy-title" data-i18n="tests.proxy_mute.title">智能顶替禁言提示</h2>
+            <p class="test-input"><span data-i18n="tests.input_label">模拟输入</span><span data-i18n="tests.proxy_mute.input">「测试群管」免于禁言，「测试群友」顶替禁言 60 秒</span></p>
+            <div class="chat" aria-live="polite"><p class="chat-empty" data-i18n="tests.empty">点击「生成」预览群聊中的效果。</p></div>
+            <button class="button test-run" type="button" data-i18n="tests.run">生成</button>
+          </article>
+        </div>
+      </section>
+
+      <!-- 调用记录 -->
+      <section class="view" id="view-history" role="tabpanel" aria-labelledby="tab-history" hidden>
+        <p class="view-note" data-i18n="history.description">点击一条记录查看完整的请求与生成结果。记录保留 7 天。</p>
+        <div class="panel history">
+          <div class="toolbar">
+            <div class="segmented" role="group" aria-label="时间范围" data-i18n-aria-label="history.windows.label">
+              <button class="segment" type="button" data-window="24h" aria-pressed="true" data-i18n="history.windows.24h">24 小时</button>
+              <button class="segment" type="button" data-window="2d" aria-pressed="false" data-i18n="history.windows.2d">2 天</button>
+              <button class="segment" type="button" data-window="3d" aria-pressed="false" data-i18n="history.windows.3d">3 天</button>
+              <button class="segment" type="button" data-window="7d" aria-pressed="false" data-i18n="history.windows.7d">7 天</button>
+            </div>
+            <select id="history-kind" aria-label="类型" data-i18n-aria-label="history.kind.label">
+              <option value="all" data-i18n="history.kind.all">全部类型</option>
+              <option value="interrupt" data-i18n="history.kind.interrupt">智能打断</option>
+              <option value="mute" data-i18n="history.kind.mute">智能禁言提示</option>
+              <option value="proxy_mute" data-i18n="history.kind.proxy_mute">智能顶替禁言提示</option>
+            </select>
+            <span class="toolbar-spacer"></span>
+            <button class="button button-ghost" id="history-refresh" type="button" data-i18n="history.refresh">刷新</button>
+            <button class="button button-danger" id="history-clear" type="button" data-i18n="history.clear">清空记录</button>
+          </div>
+
+          <div class="tally" aria-live="polite">
+            <dl class="tally-numbers">
+              <div class="tally-item"><dt data-i18n="history.summary.total">总计</dt><dd id="sum-total">0</dd></div>
+              <div class="tally-item" data-outcome="success"><dt data-i18n="history.summary.success">成功</dt><dd id="sum-success">0</dd></div>
+              <div class="tally-item" data-outcome="fallback"><dt data-i18n="history.summary.fallback">已回退</dt><dd id="sum-fallback">0</dd></div>
+              <div class="tally-item" data-outcome="failed"><dt data-i18n="history.summary.failed">失败</dt><dd id="sum-failed">0</dd></div>
+            </dl>
+            <div class="tally-bar" aria-hidden="true">
+              <span data-outcome="success" id="bar-success"></span>
+              <span data-outcome="fallback" id="bar-fallback"></span>
+              <span data-outcome="failed" id="bar-failed"></span>
+            </div>
+            <p class="tally-range" id="history-range"></p>
+          </div>
+
+          <p class="feedback" id="history-feedback" role="status" aria-live="polite"></p>
+
+          <div class="table-wrap" tabindex="0">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col" data-i18n="history.columns.time">时间</th>
+                  <th scope="col" data-i18n="history.columns.kind">类型</th>
+                  <th scope="col" data-i18n="history.columns.source">来源</th>
+                  <th scope="col" data-i18n="history.columns.outcome">结果</th>
+                  <th scope="col" data-i18n="history.columns.provider">供应商与模型</th>
+                  <th scope="col" data-i18n="history.columns.group">群号</th>
+                  <th scope="col" class="numeric" data-i18n="history.columns.latency">耗时</th>
+                </tr>
+              </thead>
+              <tbody id="history-rows"></tbody>
+            </table>
+            <p class="empty" id="history-empty" data-i18n="history.empty" hidden>这段时间内没有调用记录。</p>
+          </div>
+
+          <footer class="history-foot">
+            <p class="panel-note" data-i18n="history.privacy">记录包含群聊内容，能打开本页的人都能看到。</p>
+            <nav class="pager" aria-label="分页" data-i18n-aria-label="history.pagination.label">
+              <button class="button button-ghost" id="history-prev" type="button" data-i18n="history.pagination.previous" disabled>上一页</button>
+              <span id="history-page"></span>
+              <button class="button button-ghost" id="history-next" type="button" data-i18n="history.pagination.next" disabled>下一页</button>
+            </nav>
+          </footer>
+        </div>
+      </section>
+    </main>
+    <script src="/api/plugin/page/bridge-sdk.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>

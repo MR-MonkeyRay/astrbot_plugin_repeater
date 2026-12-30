@@ -52,7 +52,7 @@ class RepeatableMessage:
     Attributes:
         fingerprint: 标识消息内容和顺序的稳定 SHA-256 指纹。
         text: 事件提供的去除首尾空白后的文本表示。
-        chain: 普通复读时应原样回发的非纯文本消息链。
+        chain: 自动复读时应原样回发的非纯文本消息链。
         summary: 用于纯文本回发、日志和兜底显示的消息摘要。
     """
 

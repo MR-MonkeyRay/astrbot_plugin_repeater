@@ -1,166 +1,327 @@
 {
+  "metadata": {
+    "display_name": "Repeater",
+    "short_desc": "Repeat or interrupt repeated group messages, with optional LLM-written replies.",
+    "desc": "Repeats or randomly interrupts a message when several members send it in a row. Supports per-group switches, muting after an interrupt, proxy mutes, and LLM-generated interrupt and mute notices."
+  },
+  "config": {
+    "repeat": {
+      "description": "Auto repeat",
+      "hint": "When several members send the same message in a row, the bot repeats it once.",
+      "default_enabled": {
+        "description": "On by default",
+        "hint": "Applies to groups not switched with the 自动复读 on/off command."
+      },
+      "disabled_group_ids": {
+        "description": "Disabled groups",
+        "hint": "Filled in by the 自动复读 关闭 command. You can also add group IDs by hand."
+      },
+      "threshold": {
+        "description": "Trigger count",
+        "hint": "How many different members (including the first) must send the same message in a row."
+      },
+      "probability": {
+        "description": "Repeat probability",
+        "hint": "Chance to repeat once the trigger count is reached and no interrupt happened."
+      },
+      "cooldown_seconds": {
+        "description": "Same-message cooldown (s)",
+        "hint": "After a message is repeated or interrupted, it cannot trigger again for this many seconds. Shared with interrupts."
+      }
+    },
+    "interrupt": {
+      "description": "Interrupt",
+      "hint": "Once the trigger count is reached, the bot may send an interrupt text instead of repeating.",
+      "default_enabled": {
+        "description": "On by default",
+        "hint": "Applies to groups not switched with the 打断复读 on/off command."
+      },
+      "disabled_group_ids": {
+        "description": "Disabled groups",
+        "hint": "Filled in by the 打断复读 关闭 command. You can also add group IDs by hand."
+      },
+      "threshold": {
+        "description": "Trigger count",
+        "hint": "How many different members (including the first) must send the same message in a row."
+      },
+      "probability": {
+        "description": "Interrupt probability",
+        "hint": "Chance to interrupt once the trigger count is reached. Checked before auto repeat."
+      },
+      "texts": {
+        "description": "Interrupt texts",
+        "hint": "One is picked at random. With smart interrupt on, used only when generation fails. Empty list uses 「打断！」."
+      }
+    },
+    "mute": {
+      "description": "Mute after interrupt",
+      "hint": "After an interrupt is sent, may mute the member who triggered it. OneBot v11 (aiocqhttp) only; the bot must be group owner or admin.",
+      "enabled": {
+        "description": "Enabled",
+        "hint": "Off by default. Owners and admins are not muted; the next ordinary member to speak is muted in their place."
+      },
+      "disabled_group_ids": {
+        "description": "Groups without muting",
+        "hint": "These groups get interrupts but no mutes."
+      },
+      "probability": {
+        "description": "Mute probability",
+        "hint": "Chance to mute after an interrupt is sent."
+      },
+      "duration_min": {
+        "description": "Shortest mute (s)",
+        "hint": "The mute length is random between the shortest and longest values."
+      },
+      "duration_max": {
+        "description": "Longest mute (s)",
+        "hint": "If lower than the shortest mute, the shortest mute is used."
+      },
+      "texts": {
+        "description": "Mute notices",
+        "hint": "One is sent after a successful mute; with smart mute notices on, used only when generation fails. Placeholders: {user} muted member, {time} seconds."
+      },
+      "proxy_texts": {
+        "description": "Proxy mute notices",
+        "hint": "Sent after a proxy mute; with smart mute notices on, used only when generation fails. Placeholders: {user} muted member, {admin} exempt admin, {time} seconds."
+      }
+    },
+    "intelligent_provider": {
+      "description": "LLM provider",
+      "hint": "Shared by smart interrupts and smart mute notices. You can also set and test it on the Repeater Console page.",
+      "mode": {
+        "description": "Connection",
+        "hint": "Use a chat provider configured in AstrBot, or call any OpenAI-compatible API directly.",
+        "labels": [
+          "AstrBot chat provider",
+          "OpenAI-compatible API"
+        ]
+      },
+      "provider_id": {
+        "description": "Chat provider",
+        "hint": "Leave empty to follow the provider of the triggering conversation. Console tests need a provider."
+      },
+      "manual_api_base": {
+        "description": "API base URL",
+        "hint": "For example https://api.example.com/v1. No credentials or query string."
+      },
+      "manual_api_key": {
+        "description": "API key",
+        "hint": "Stored in the plugin config. The console never shows it."
+      },
+      "model": {
+        "description": "Model ID",
+        "hint": "In AstrBot mode, leave empty to use the provider's current model. Required for a direct API."
+      },
+      "timeout_seconds": {
+        "description": "Timeout (s)",
+        "hint": "Longest wait for one generation. Static texts are used after a timeout."
+      }
+    },
+    "intelligent_interrupt": {
+      "description": "Smart interrupt",
+      "hint": "Uses the LLM to write an interrupt based on the repeated message. Falls back to the interrupt texts on failure or timeout.",
+      "enabled": {
+        "description": "Enabled",
+        "hint": "Off by default."
+      },
+      "prompt": {
+        "description": "System prompt",
+        "hint": "Leave empty to use the built-in prompt."
+      }
+    },
+    "intelligent_mute": {
+      "description": "Smart mute notices",
+      "hint": "Uses the LLM to write mute and proxy mute notices. Falls back to the static notices on failure or timeout.",
+      "enabled": {
+        "description": "Enabled",
+        "hint": "Off by default. Requires mute after interrupt."
+      },
+      "prompt": {
+        "description": "Mute notice prompt",
+        "hint": "System prompt for mute notices. Leave empty to use the built-in prompt."
+      },
+      "proxy_prompt": {
+        "description": "Proxy mute notice prompt",
+        "hint": "System prompt for proxy mute notices. Leave empty to use the built-in prompt."
+      }
+    }
+  },
   "pages": {
-    "intelligent-console": {
+    "console": {
       "title": "Repeater Console",
-      "eyebrow": "REPEATER / LLM CALL CONSOLE",
+      "description": "Set up the LLM provider, test generations, and review call records",
       "heading": "Repeater Console",
-      "intro": "Configure the shared LLM provider for intelligent interrupts and mute notices, run LLM call tests with fixed simulated inputs, and review call records from the past seven days. LLM call tests return results only to this page: they never send group messages, mute users, or change repeat state.",
-      "navigation": {
-        "label": "Console navigation",
-        "configuration": "LLM provider settings",
-        "tests": "LLM call tests",
+      "intro": "Set up the LLM provider shared by smart interrupts and smart mute notices, test what it writes, and review the last 7 days of calls.",
+      "status": {
+        "label": "Smart feature status",
+        "interrupt": "Smart interrupt",
+        "mute": "Smart mute notices",
+        "on": "On",
+        "off": "Off",
+        "hint": "Switch these in the plugin config"
+      },
+      "tabs": {
+        "label": "Page navigation",
+        "settings": "Provider",
+        "tests": "Test",
         "history": "Call records"
       },
-      "configuration": {
-        "kicker": "Shared by intelligent interrupts and mute notices",
-        "title": "LLM provider configuration",
+      "settings": {
+        "title": "LLM provider",
+        "description": "Shared by smart interrupts and smart mute notices. Change the timeout in the plugin config.",
         "mode": {
-          "label": "Provider access mode",
+          "label": "Connection",
           "astrbot": "AstrBot chat provider",
-          "openai_compatible": "OpenAI-compatible direct",
-          "astrbot_description": "Reuse an AstrBot-configured chat provider",
-          "astrbot_help": "Reuse an AstrBot-configured chat provider. Without a selected provider, production messages follow the triggering session; LLM call tests require a selected and saved provider.",
-          "manual_help": "Call an OpenAI-compatible service directly without reading the AstrBot provider or model catalogs. An LLM call requires a saved API base URL, API key, and custom model ID.",
-          "manual_description": "Call an OpenAI-compatible service directly"
+          "astrbot_hint": "Use a provider configured in AstrBot",
+          "openai_compatible": "OpenAI-compatible API",
+          "openai_compatible_hint": "Call any OpenAI-compatible endpoint directly"
         },
         "provider": {
           "label": "Chat provider",
-          "empty": "Blank: follow triggering session",
-          "help": "Without a selected provider, production messages follow the triggering group-message session; LLM call tests cannot use this setting."
+          "follow_session": "Follow the triggering conversation",
+          "hint": "Leave empty to follow the provider of the triggering conversation. Tests need a provider.",
+          "missing": "{id} (no longer exists)",
+          "unavailable": "Couldn't load the chat provider list."
         },
-        "manual_api_base": {
-          "label": "API Base URL",
-          "placeholder": "For example, http://localhost:8000/v1",
-          "help": "OpenAI-compatible direct mode only. Enter the service root, including any required version path; an LLM call also requires a saved API key and custom model ID."
+        "api_base": {
+          "label": "API base URL",
+          "placeholder": "https://api.example.com/v1",
+          "hint": "Usually ends with /v1. No credentials or query string."
         },
-        "manual_api_key": {
-          "label": "API Key",
-          "placeholder": "Leave blank to retain the saved key",
-          "help": "OpenAI-compatible direct mode only. Leave this input blank to retain a saved key; the page never displays it. An LLM call also requires an API base URL and custom model ID.",
-          "configured": "Saved; this page never displays the key.",
-          "not_configured": "No API key is saved.",
-          "clear": "Clear saved key",
-          "clear_confirm": "Clear the saved API key? This saves immediately and cannot be undone."
+        "api_key": {
+          "label": "API key",
+          "placeholder_saved": "Saved. Leave empty to keep it",
+          "placeholder_empty": "Enter an API key",
+          "saved": "Saved",
+          "empty": "Not set",
+          "clear": "Clear",
+          "clear_confirm": "Clear the saved API key? This saves immediately.",
+          "hint": "Never shown on this page after saving."
         },
         "model": {
-          "label": "Custom model ID",
-          "placeholder": "AstrBot mode: leave blank unless overriding the chat provider's model",
-          "manual_placeholder": "OpenAI-compatible direct mode requires a custom model ID",
-          "help": "Use this only to override the selected AstrBot chat provider's model. Choose a candidate or enter a model ID.",
-          "manual_help": "OpenAI-compatible direct mode requires a model ID; this page does not query third-party model catalogs.",
-          "blank_provider_help": "Without a selected chat provider, production messages follow the triggering session and this page cannot run a test. A custom model ID still overrides that provider's model.",
-          "loading": "Loading model candidates…",
-          "unavailable": "Model candidates are unavailable; a custom model ID can still be entered.",
-          "provider_selected": "Provider-selected model (no custom model ID specified)"
+          "label": "Model ID",
+          "placeholder_astrbot": "Empty uses the provider's current model",
+          "placeholder_direct": "Required, e.g. gpt-4o-mini",
+          "hint_astrbot": "Pick a suggestion or type any model ID.",
+          "hint_direct": "Required for a direct API.",
+          "current": "Provider's current model: {model}",
+          "loading": "Loading model suggestions…",
+          "unavailable": "Couldn't load model suggestions. You can still type a model ID."
         },
-        "save": "Save configuration",
-        "saved": "Configuration saved.",
-        "saving": "Saving…"
-      },
-      "runtime": {
-        "repeat_on": "Intelligent interrupt: enabled on interruption",
-        "repeat_off": "Intelligent interrupt: disabled",
-        "mute_on": "Intelligent mute notice: enabled after a successful mute",
-        "mute_off": "Intelligent mute notice: disabled"
+        "save": "Save",
+        "saving": "Saving…",
+        "saved": "Saved.",
+        "dirty": "Unsaved changes",
+        "reset": "Discard changes",
+        "timeout": "Timeout {seconds} s",
+        "not_loaded": "The config hasn't loaded yet, so it can't be saved.",
+        "direct_incomplete": "A direct API needs an API base URL, an API key, and a model ID."
       },
       "tests": {
-        "repeat": {
-          "kicker": "Fixed simulated repeated content",
-          "title": "Intelligent interrupt LLM call test",
-          "description": "Runs the saved intelligent-interrupt LLM call against fixed simulated repeated content. Results return only to this page; no group message is sent and repeat state is unchanged.",
-          "action": "Test intelligent interrupt LLM call"
+        "description": "Calls the saved provider with a fixed sample. Results stay on this page: nothing is sent to a group, nobody is muted, and repeat state is unchanged.",
+        "unsaved": "The provider has unsaved changes. Tests still use the saved config.",
+        "input_label": "Sample input",
+        "interrupt": {
+          "title": "Smart interrupt",
+          "input": "Members keep sending 「今晚吃什么」"
         },
         "mute": {
-          "kicker": "Fixed simulated mute context",
-          "title": "Intelligent mute-notice LLM call test",
-          "description": "Runs the saved intelligent-mute-notice LLM call against “Test user / 60 seconds”. Results return only to this page; no user is muted, no group message is sent, and repeat state is unchanged.",
-          "action": "Test intelligent mute LLM call"
+          "title": "Smart mute notice",
+          "input": "「测试群友」 is muted for 60 s"
         },
-        "running": "Running LLM call test…",
-        "result": "{provider} · {model} · {latency} ms\n{text}",
-        "failed": "Test failed: {message}"
+        "proxy_mute": {
+          "title": "Smart proxy mute notice",
+          "input": "「测试群管」 is exempt; 「测试群友」 is muted for 60 s instead"
+        },
+        "run": "Generate",
+        "rerun": "Generate again",
+        "running": "Generating…",
+        "empty": "Select Generate to preview it as a group message.",
+        "failed": "Generation failed: {message}",
+        "bot": "Bot",
+        "latency": "{latency} ms"
       },
       "history": {
-        "kicker": "Expand a record to view its input and LLM response",
-        "title": "LLM call records",
+        "description": "Select a record to see the full request and result. Records are kept for 7 days.",
         "windows": {
-          "label": "Call-record time range",
-          "24h": "24H",
+          "label": "Time range",
+          "24h": "24 hours",
           "2d": "2 days",
           "3d": "3 days",
           "7d": "7 days"
         },
-        "filter": {
+        "kind": {
           "label": "Type",
-          "all": "All",
-          "repeat": "Intelligent interrupt",
-          "mute": "Intelligent mute"
+          "all": "All types",
+          "interrupt": "Smart interrupt",
+          "mute": "Smart mute notice",
+          "proxy_mute": "Smart proxy mute notice"
         },
+        "refresh": "Refresh",
+        "clear": "Clear records",
+        "clear_confirm": "Clear all call records? This removes every time range and type and can't be undone.",
+        "clearing": "Clearing…",
+        "cleared": "Cleared {count} records.",
+        "loading": "Loading…",
+        "unavailable": "Call record storage is unavailable.",
+        "empty": "No calls in this time range.",
+        "range": "{start} to {end} ({timezone})",
         "summary": {
           "total": "Total",
-          "repeat": "Interrupt",
-          "mute": "Mute",
-          "success": "Success",
-          "fallback": "Fallback",
+          "success": "Succeeded",
+          "fallback": "Fell back",
           "failed": "Failed"
         },
-        "table": {
+        "columns": {
           "time": "Time",
+          "kind": "Type",
           "source": "Source",
-          "action": "Action",
-          "outcome": "Outcome",
-          "provider": "Provider / model",
-          "context": "Group ID",
+          "outcome": "Result",
+          "provider": "Provider and model",
+          "group": "Group",
           "latency": "Latency"
         },
         "source": {
-          "runtime": "Runtime",
-          "manual_test": "Manual LLM call test"
-        },
-        "action": {
-          "repeat": "Intelligent interrupt",
-          "mute": "Intelligent mute"
+          "runtime": "Group chat",
+          "manual_test": "Console test"
         },
         "outcome": {
-          "success": "Success",
-          "fallback": "Fallback",
+          "success": "Succeeded",
+          "fallback": "Fell back",
           "failed": "Failed"
         },
-        "range": "{start} — {end} ({timezone})",
-        "loading": "Loading call records…",
-        "unavailable": "Call-record storage is unavailable.",
-        "empty": "No call records match this time range.",
-        "pagination": {
-          "label": "Call-record pagination",
-          "previous": "Previous",
-          "next": "Next",
-          "page": "Page {page} / {total}"
+        "failure": {
+          "provider_resolution_failed": "Provider unavailable",
+          "request_failed": "Request failed",
+          "invalid_response": "Invalid reply",
+          "timeout": "Timed out"
         },
-        "clear": {
-          "action": "Clear call records",
-          "confirm": "Clear all LLM call records? This cannot be undone.",
-          "clearing": "Clearing records…",
-          "success": "Cleared {count} records."
+        "provider": {
+          "openai_compatible": "OpenAI-compatible API",
+          "default_model": "Default model"
         },
         "detail": {
-          "toggle": "Expand or collapse record details",
-          "message_text": "Repeated content",
-          "prompt": "LLM request",
-          "completion": "LLM reply",
-          "mute_duration": "Mute duration",
-          "repeat_user_count": "Repeat users"
+          "toggle": "Show or hide details",
+          "message_text": "Repeated message",
+          "prompt": "Request",
+          "completion": "Result",
+          "mute_duration": "Mute length",
+          "repeat_user_count": "Members repeating",
+          "seconds": "{value} s",
+          "people": "{value}"
         },
-
-        "privacy": "Call records can include repeated content, LLM requests, and responses that can be expanded on this page. Data older than seven days is cleaned periodically in the background.",
-        "group": "Group {group}",
-        "duration": "Muted {duration} s",
-        "not_available": "—"
+        "pagination": {
+          "label": "Pages",
+          "previous": "Previous",
+          "next": "Next",
+          "page": "Page {page} of {total}"
+        },
+        "privacy": "Records contain group messages. Anyone who can open this page can read them."
       },
       "common": {
-        "loading": "Loading…",
-        "provider_unavailable": "The chat-provider list is unavailable.",
-        "configuration_not_loaded": "Load the saved configuration before saving changes.",
-        "unknown_error": "The operation failed. Please try again later."
+        "none": "—",
+        "error": "Something went wrong. Try again.",
+        "bridge_missing": "Couldn't connect to AstrBot. Refresh the page."
       }
     }
   }

@@ -18,11 +18,12 @@ from astrbot.api.star import Context, Star, StarTools
 
 if __package__:
     from .intelligent_history import (
+        HistoryKind,
         IntelligentActionRecord,
         IntelligentHistoryStore,
     )
     from .llm_client import (
-        MANUAL_OPENAI_COMPATIBLE_PROVIDER_ID,
+        OPENAI_COMPATIBLE_PROVIDER_ID,
         IntelligentGenerationResult,
         IntelligentTextClient,
         build_interrupt_prompt,
@@ -32,11 +33,15 @@ if __package__:
     from .repeater_config import RepeaterSettings, build_settings
     from .repeater_messages import RepeatableMessage, repeatable_message
     from .repeater_service import RepeatAttempt, RepeaterStateService
-    from .web_console import IntelligentConsoleApi
+    from .web_console import ConsoleApi
 else:
-    from intelligent_history import IntelligentActionRecord, IntelligentHistoryStore
+    from intelligent_history import (
+        HistoryKind,
+        IntelligentActionRecord,
+        IntelligentHistoryStore,
+    )
     from llm_client import (
-        MANUAL_OPENAI_COMPATIBLE_PROVIDER_ID,
+        OPENAI_COMPATIBLE_PROVIDER_ID,
         IntelligentGenerationResult,
         IntelligentTextClient,
         build_interrupt_prompt,
@@ -46,9 +51,9 @@ else:
     from repeater_config import RepeaterSettings, build_settings
     from repeater_messages import RepeatableMessage, repeatable_message
     from repeater_service import RepeatAttempt, RepeaterStateService
-    from web_console import IntelligentConsoleApi
+    from web_console import ConsoleApi
 
-__all__ = ["MANUAL_OPENAI_COMPATIBLE_PROVIDER_ID", "PERMISSION_ERROR", "RepeaterPlugin"]
+__all__ = ["OPENAI_COMPATIBLE_PROVIDER_ID", "PERMISSION_ERROR", "RepeaterPlugin"]
 
 
 PERMISSION_ERROR = (
@@ -76,6 +81,25 @@ def _fill_mute_text(template: str, values: dict[str, str]) -> str:
         lambda match: values.get(match.group(1), match.group(0)),
         template,
     )
+
+
+def _percent(probability: float) -> str:
+    """将 0–1 概率格式化为百分比文本。"""
+    return f"{probability * 100:g}%"
+
+
+def _range_text(low: int, high: int) -> str:
+    """将闭区间格式化为「低–高」，两端相同时只显示一个值。"""
+    return str(low) if low == high else f"{low}–{high}"
+
+
+def _duration_text(seconds: int) -> str:
+    """将秒数格式化为便于阅读的时长文本。"""
+    if seconds % 3600 == 0:
+        return f"{seconds // 3600} 小时"
+    if seconds % 60 == 0:
+        return f"{seconds // 60} 分钟"
+    return f"{seconds} 秒"
 
 
 class RepeaterPlugin(Star):
@@ -110,12 +134,12 @@ class RepeaterPlugin(Star):
         self._history_cleanup_task: asyncio.Task[None] | None = None
         self._history_write_tasks: set[asyncio.Task[None]] = set()
         self.llm_client = IntelligentTextClient(context)
-        self.console = IntelligentConsoleApi(self)
+        self.console = ConsoleApi(self)
 
     async def initialize(self) -> None:
         """恢复群状态、注册 Page API，并初始化可选历史存储。"""
         await self.state_service.initialize()
-        self._register_intelligent_console_routes()
+        self._register_console_routes()
         await self._initialize_history_store()
 
     def _plugin_route_prefix(self) -> str:
@@ -125,7 +149,7 @@ class RepeaterPlugin(Star):
             plugin_name = PLUGIN_NAME
         return f"/{plugin_name.strip()}"
 
-    def _register_intelligent_console_routes(self) -> None:
+    def _register_console_routes(self) -> None:
         """Register authenticated, drainable Page API handlers."""
         register_web_api = getattr(
             getattr(self, "context", None),
@@ -134,39 +158,38 @@ class RepeaterPlugin(Star):
         )
         if not callable(register_web_api):
             return
-        prefix = f"{self._plugin_route_prefix()}/intelligent-console"
-        track = self._track_intelligent_console_handler
+        prefix = f"{self._plugin_route_prefix()}/console"
+        track = self._track_console_handler
         console = self.console
         register_web_api(
             f"{prefix}/config",
             track(console.get_config),
             ["GET"],
-            "读取LLM调用测试配置",
+            "读取 LLM 供应商配置",
         )
         register_web_api(
             f"{prefix}/models",
             track(console.get_models),
             ["GET"],
-            "读取LLM供应商模型列表",
+            "读取 LLM 供应商模型列表",
         )
         register_web_api(
             f"{prefix}/config",
             track(console.save_config),
             ["POST"],
-            "保存LLM调用测试配置",
+            "保存 LLM 供应商配置",
         )
-        register_web_api(
-            f"{prefix}/test/repeat",
-            track(console.test_repeat),
-            ["POST"],
-            "执行智能打断LLM调用测试",
-        )
-        register_web_api(
-            f"{prefix}/test/mute",
-            track(console.test_mute),
-            ["POST"],
-            "执行智能禁言提示LLM调用测试",
-        )
+        for kind, label in (
+            ("interrupt", "智能打断"),
+            ("mute", "智能禁言提示"),
+            ("proxy_mute", "智能顶替禁言提示"),
+        ):
+            register_web_api(
+                f"{prefix}/test/{kind}",
+                track(console.test_handler(kind)),
+                ["POST"],
+                f"测试{label}生成",
+            )
         register_web_api(
             f"{prefix}/history",
             track(console.get_history),
@@ -180,7 +203,7 @@ class RepeaterPlugin(Star):
             "清理调用记录",
         )
 
-    def _track_intelligent_console_handler(self, handler):
+    def _track_console_handler(self, handler):
         """Bind a Page request to the same shutdown drain as event handlers."""
 
         async def tracked_handler():
@@ -511,13 +534,13 @@ class RepeaterPlugin(Star):
             f"[repeater] {group_key} 触发{action}: {response_text[:20]}",
         )
         if attempt.interrupted:
-            await self._handle_interrupt_mute(event, group_key, attempt, message)
+            await self._handle_mute(event, group_key, attempt, message)
 
     @staticmethod
     def _history_record_for_generation(
         result: IntelligentGenerationResult,
         *,
-        kind: Literal["repeat", "mute"],
+        kind: HistoryKind,
         source: Literal["runtime", "manual_test"],
         outcome: Literal["success", "fallback", "failed"],
         group_id: str | None = None,
@@ -555,7 +578,7 @@ class RepeaterPlugin(Star):
         system_prompt: str,
         fallback_text: str,
         feature_name: str,
-        history_kind: Literal["repeat", "mute"],
+        history_kind: HistoryKind,
         mute_duration_seconds: int | None = None,
         message_text: str | None = None,
         repeat_user_count: int | None = None,
@@ -604,12 +627,12 @@ class RepeaterPlugin(Star):
             system_prompt=settings.intelligent_interrupt_prompt,
             fallback_text=fallback_text,
             feature_name="智能打断",
-            history_kind="repeat",
+            history_kind="interrupt",
             message_text=message_text,
             repeat_user_count=repeat_user_count,
         )
 
-    async def _generate_intelligent_interrupt_mute_notice(
+    async def _generate_intelligent_mute_notice(
         self,
         event: AstrMessageEvent,
         *,
@@ -625,7 +648,7 @@ class RepeaterPlugin(Star):
             event,
             settings=settings,
             prompt=build_mute_prompt(sender_name, duration),
-            system_prompt=settings.intelligent_interrupt_mute_prompt,
+            system_prompt=settings.intelligent_mute_prompt,
             fallback_text=fallback_text,
             feature_name="智能禁言提示",
             history_kind="mute",
@@ -634,7 +657,7 @@ class RepeaterPlugin(Star):
             repeat_user_count=repeat_user_count,
         )
 
-    async def _handle_interrupt_mute(
+    async def _handle_mute(
         self,
         event: AstrMessageEvent,
         group_key: str,
@@ -652,8 +675,8 @@ class RepeaterPlugin(Star):
             attempt: 已提交的打断复读尝试。
             message: 触发打断的规范化消息。
         """
-        if not self.state_service.is_interrupt_mute_enabled(group_key):
-            logger.debug(f"[repeater] {group_key} 打断复读禁言未启用，跳过")
+        if not self.state_service.is_mute_enabled(group_key):
+            logger.debug(f"[repeater] {group_key} 打断禁言未启用，跳过")
             return
         platform_name = event.get_platform_name()
         if platform_name != MUTE_SUPPORTED_PLATFORM:
@@ -663,10 +686,10 @@ class RepeaterPlugin(Star):
             return
 
         settings = self.state_service.settings
-        if random.random() >= settings.interrupt_mute_probability:
+        if random.random() >= settings.mute_probability:
             logger.info(
-                f"[repeater] {group_key} 打断复读禁言未命中概率"
-                f"（{settings.interrupt_mute_probability * 100:g}%），跳过",
+                f"[repeater] {group_key} 打断禁言未命中概率"
+                f"（{settings.mute_probability * 100:g}%），跳过",
             )
             return
 
@@ -675,7 +698,7 @@ class RepeaterPlugin(Star):
             return
         if str(event.get_self_id()) not in privileged:
             logger.warning(
-                f"[repeater] {group_key} 机器人不是群主或群管理员，无法执行打断复读禁言",
+                f"[repeater] {group_key} 机器人不是群主或群管理员，无法执行打断禁言",
             )
             return
 
@@ -688,19 +711,19 @@ class RepeaterPlugin(Star):
             return
 
         duration = random.randint(
-            settings.interrupt_mute_duration_min,
-            settings.interrupt_mute_duration_max,
+            settings.mute_duration_min,
+            settings.mute_duration_max,
         )
         if not await self._ban_group_member(event, group_key, sender_id, duration):
             return
 
         fallback_text = _fill_mute_text(
-            random.choice(settings.interrupt_mute_texts),
+            random.choice(settings.mute_texts),
             {"user": sender_name, "time": str(duration)},
         )
         mute_text = fallback_text
-        if settings.intelligent_interrupt_mute_enabled:
-            mute_text = await self._generate_intelligent_interrupt_mute_notice(
+        if settings.intelligent_mute_enabled:
+            mute_text = await self._generate_intelligent_mute_notice(
                 event,
                 sender_name=sender_name,
                 duration=duration,
@@ -715,7 +738,7 @@ class RepeaterPlugin(Star):
             logger.exception(f"[repeater] {group_key} 禁言提示发送失败")
 
         logger.info(
-            f"[repeater] {group_key} 打断复读禁言: 用户 {sender_id} 禁言 {duration}s",
+            f"[repeater] {group_key} 打断禁言: 用户 {sender_id} 禁言 {duration}s",
         )
 
     async def _ban_group_member(
@@ -775,12 +798,12 @@ class RepeaterPlugin(Star):
             return
         if armed:
             logger.info(
-                f"[repeater] {group_key} 打断复读禁言目标 {sender_id} 是群主或群管理员，"
+                f"[repeater] {group_key} 打断禁言目标 {sender_id} 是群主或群管理员，"
                 "免于禁言；下一位发言的普通成员将被顶替禁言",
             )
         else:
             logger.info(
-                f"[repeater] {group_key} 打断复读禁言目标 {sender_id} 是群主或群管理员，"
+                f"[repeater] {group_key} 打断禁言目标 {sender_id} 是群主或群管理员，"
                 "免于禁言；已有顶替禁言或打断已关闭，未登记新任务",
             )
 
@@ -791,7 +814,7 @@ class RepeaterPlugin(Star):
     ) -> str | None:
         """若本群有待兑现顶替禁言，为下一位普通成员领取并返回来源群管名称。
 
-        群主、群管理员发言不兑现。打断复读禁言已关闭、无法获取群信息、机器人
+        群主、群管理员发言不兑现。打断禁言已关闭、无法获取群信息、机器人
         无权限或禁言失败时只记录日志，并作废本次顶替禁言。
 
         Args:
@@ -807,12 +830,12 @@ class RepeaterPlugin(Star):
         if self.state_service.proxy_mute_source_for(group_key) is None:
             return
         if not (
-            self.state_service.is_interrupt_mute_enabled(group_key)
+            self.state_service.is_mute_enabled(group_key)
             and interrupt_enabled_after_waiting
         ):
             if await self._take_proxy_mute(group_key):
                 logger.info(
-                    f"[repeater] {group_key} 打断复读禁言已关闭，丢弃待兑现的顶替禁言",
+                    f"[repeater] {group_key} 打断禁言已关闭，丢弃待兑现的顶替禁言",
                 )
             return
 
@@ -846,19 +869,19 @@ class RepeaterPlugin(Star):
         sender_id = str(event.get_sender_id())
         settings = self.state_service.settings
         duration = random.randint(
-            settings.interrupt_mute_duration_min,
-            settings.interrupt_mute_duration_max,
+            settings.mute_duration_min,
+            settings.mute_duration_max,
         )
         if not await self._ban_group_member(event, group_key, sender_id, duration):
             return
 
         sender_name = str(event.get_sender_name() or sender_id)
         fallback_text = _fill_mute_text(
-            random.choice(settings.interrupt_mute_proxy_texts),
+            random.choice(settings.mute_proxy_texts),
             {"user": sender_name, "time": str(duration), "admin": source_name},
         )
         proxy_text = fallback_text
-        if settings.intelligent_interrupt_mute_enabled:
+        if settings.intelligent_mute_enabled:
             proxy_text = await self._generate_intelligent_text(
                 event,
                 settings=settings,
@@ -866,7 +889,7 @@ class RepeaterPlugin(Star):
                 system_prompt=settings.intelligent_proxy_mute_prompt,
                 fallback_text=fallback_text,
                 feature_name="智能顶替禁言提示",
-                history_kind="mute",
+                history_kind="proxy_mute",
                 mute_duration_seconds=duration,
             )
         try:
@@ -962,7 +985,7 @@ class RepeaterPlugin(Star):
         Args:
             event: 触发命令的 AstrBot 事件。
             action: 已去除首尾空白的子命令。
-            interrupt: 为 True 时操作打断复读，否则操作普通复读。
+            interrupt: 为 True 时操作打断复读，否则操作自动复读。
 
         Returns:
             将发送给用户的状态、帮助或错误文本。
@@ -977,45 +1000,16 @@ class RepeaterPlugin(Star):
         settings = self.state_service.settings
         noun = "打断复读" if interrupt else "自动复读"
         if action == "查看":
-            enabled = (
-                await self.state_service.interrupt_enabled_for(group_key)
-                if interrupt
-                else await self.state_service.repeat_enabled_for(group_key)
-            )
-            status = "开启" if enabled else "关闭"
             if interrupt:
-                base_info = (
-                    f"本群{noun}：{status}\n"
-                    f"最小打断触发人数：{settings.interrupt_threshold} 名独立用户\n"
-                    f"打断概率：{settings.interrupt_probability * 100:g}%\n"
-                    f"可选文本：{len(settings.interrupt_texts)} 条"
-                )
-                if enabled and self.state_service.is_interrupt_mute_enabled(group_key):
-                    mute_info = (
-                        "\n\n打断复读禁言：开启\n"
-                        f"禁言概率：{settings.interrupt_mute_probability * 100:g}%\n"
-                        "禁言时长："
-                        f"{settings.interrupt_mute_duration_min}-"
-                        f"{settings.interrupt_mute_duration_max}秒\n"
-                        f"提示文本：{len(settings.interrupt_mute_texts)} 条\n"
-                        "顶替提示文本："
-                        f"{len(settings.interrupt_mute_proxy_texts)} 条"
-                    )
-                    proxy_source = self.state_service.proxy_mute_source_for(
-                        group_key,
-                    )
-                    if proxy_source is not None:
-                        mute_info += (
-                            f"\n待兑现顶替禁言：{proxy_source} 免于禁言，"
-                            "下一位发言的普通成员将被禁言"
-                        )
-                else:
-                    mute_info = "\n\n打断复读禁言：关闭"
-                return base_info + mute_info
-            return (
-                f"本群{noun}：{status}\n"
-                f"最小复读触发人数：{settings.repeat_threshold} 名独立用户\n"
-                f"触发概率：{settings.repeat_probability * 100:g}%"
+                return await self._interrupt_status_text(group_key, settings)
+            enabled = await self.state_service.repeat_enabled_for(group_key)
+            return "\n".join(
+                (
+                    f"本群自动复读：{'开启' if enabled else '关闭'}",
+                    f"触发人数：{settings.repeat_threshold} 人",
+                    f"复读概率：{_percent(settings.repeat_probability)}",
+                    f"同内容冷却：{_duration_text(settings.repeat_cooldown_seconds)}",
+                ),
             )
 
         if action in {"开启", "关闭"}:
@@ -1033,16 +1027,47 @@ class RepeaterPlugin(Star):
             )
 
         if action == "帮助":
-            return (
-                "指令用法：\n"
-                f"{noun} 查看 —— 查看本群是否开启该功能\n"
-                f"{noun} 开启 —— 在本群开启该功能\n"
-                f"{noun} 关闭 —— 在本群关闭该功能\n"
-                "开启/关闭仅限 AstrBot 管理员、群主或群管理员\n"
-                f"{noun} 帮助 —— 查看命令帮助与用法"
+            return "\n".join(
+                (
+                    f"{noun} 查看 —— 查看本群状态和参数",
+                    f"{noun} 开启 —— 在本群开启{noun}",
+                    f"{noun} 关闭 —— 在本群关闭{noun}",
+                    f"{noun} 帮助 —— 显示本帮助",
+                    "开启和关闭仅限 AstrBot 管理员、群主或群管理员。",
+                ),
             )
 
         return f"未知子命令：{action}\n发送「{noun} 帮助」查看用法。"
+
+    async def _interrupt_status_text(
+        self,
+        group_key: str,
+        settings: RepeaterSettings,
+    ) -> str:
+        """生成「打断复读 查看」的回复，包含打断禁言和待兑现的顶替禁言。"""
+        enabled = await self.state_service.interrupt_enabled_for(group_key)
+        lines = [
+            f"本群打断复读：{'开启' if enabled else '关闭'}",
+            f"触发人数：{settings.interrupt_threshold} 人",
+            f"打断概率：{_percent(settings.interrupt_probability)}",
+            f"同内容冷却：{_duration_text(settings.repeat_cooldown_seconds)}",
+        ]
+        if not (enabled and self.state_service.is_mute_enabled(group_key)):
+            lines.append("打断禁言：关闭")
+            return "\n".join(lines)
+        lines.extend(
+            (
+                "打断禁言：开启",
+                f"禁言概率：{_percent(settings.mute_probability)}",
+                f"禁言时长：{_range_text(settings.mute_duration_min, settings.mute_duration_max)} 秒",
+            ),
+        )
+        proxy_source = self.state_service.proxy_mute_source_for(group_key)
+        if proxy_source is not None:
+            lines.append(
+                f"待兑现顶替禁言：{proxy_source} 免于禁言，下一位发言的普通成员代为受罚",
+            )
+        return "\n".join(lines)
 
     async def terminate(self) -> None:
         """Stop cleanup, drain handlers and telemetry, then persist group state."""
